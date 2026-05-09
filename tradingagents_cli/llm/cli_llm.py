@@ -291,11 +291,17 @@ class GeminiCLILLM(_CLIWrapperBase):
 
     def _build_args(self, prompt: str) -> list[str]:
         exe = self._resolve_executable()
-        argv_prompt = prompt if len(prompt) < self.stdin_threshold else ""
         # --skip-trust: gemini refuses to run in non-trusted workspaces by
         # default; we always opt out for the same reason as codex's
         # --skip-git-repo-check (research CLI runs from arbitrary paths).
-        args: list[str] = [exe, "--skip-trust", "-p", argv_prompt]
+        args: list[str] = [exe, "--skip-trust"]
+        # When prompt exceeds stdin_threshold, OMIT -p entirely and let
+        # gemini read from stdin. Passing `-p ""` was treated as an
+        # explicit empty prompt by some gemini versions and silently sent
+        # nothing instead of falling back to stdin (mirrors the Codex
+        # rationale at lines 271-279). Review finding I3.
+        if len(prompt) < self.stdin_threshold:
+            args.extend(["-p", prompt])
         if self.model:
             args.extend(["--model", self.model])
         return args

@@ -35,7 +35,22 @@ async def test_app_can_open_add_ticker_screen():
 
 
 @pytest.mark.asyncio
-async def test_app_run_with_empty_watchlist_warns():
+async def test_app_run_with_empty_watchlist_warns(tmp_path, monkeypatch):
+    # Isolate the watchlist to a tmp file. Without this, the user's real
+    # %LOCALAPPDATA%/trading-desk/watchlist.json (which may contain real
+    # tickers from prior usage) leaks into the test and the empty-watchlist
+    # branch is never exercised — instead 'r' kicks off a real analysis and
+    # the test crashes downstream. Mirrors test_x_alias_for_remove_ticker.
+    import trading_desk.paths as paths_mod
+    import trading_desk.store.watchlist as wl_mod
+
+    wl = tmp_path / "wl.json"
+    # Patch BOTH the module-level definition AND the import site, since
+    # watchlist.py does `from trading_desk.paths import watchlist_path`
+    # which binds the symbol at import time.
+    monkeypatch.setattr(paths_mod, "watchlist_path", lambda: wl)
+    monkeypatch.setattr(wl_mod, "watchlist_path", lambda: wl)
+
     app = TradingDeskApp()
     async with app.run_test() as pilot:
         await pilot.pause()

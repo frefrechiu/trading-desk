@@ -31,6 +31,40 @@ class TestValidate:
         )
         assert result.exit_code != 0
 
+    @pytest.mark.parametrize(
+        "ticker",
+        [
+            # Every example named in _validate_ticker's BadParameter message
+            # must actually pass — drift here is the C1 review finding.
+            "TSM", "NVDA", "BRK.A", "2330.TW",
+            # Hong Kong digit-leading tickers (Tencent etc.).
+            "0700.HK",
+            # Lowercase input is normalized to uppercase in the return value.
+            "tsm",
+        ],
+    )
+    def test_validator_accepts_documented_examples(self, ticker: str) -> None:
+        from trading_cli.main import _validate_ticker
+        assert _validate_ticker(None, None, ticker) == ticker.upper()  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "ticker",
+        [
+            "1",              # single char — must reject after N3 ({1,9})
+            "T",              # single letter — same
+            "",               # empty
+            "@TSM",           # special-char prefix
+            "TSM!",           # special-char suffix
+            "TOOLONGTICKER",  # 13 chars > max 10
+            "T S M",          # whitespace
+        ],
+    )
+    def test_ticker_regex_rejects_invalid(self, ticker: str) -> None:
+        # Review finding N4: pin rejection boundaries so an accidental future
+        # widening of _TICKER_RE is caught immediately.
+        from trading_cli.main import _TICKER_RE
+        assert _TICKER_RE.match(ticker) is None, f"{ticker!r} should be rejected"
+
 
 class TestConfigShow:
     def test_emits_json(self) -> None:

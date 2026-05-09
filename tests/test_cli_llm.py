@@ -64,11 +64,22 @@ class TestArgvConstruction:
         # --skip-trust mandatory; gemini refuses non-trusted workspaces.
         assert args[1:] == ["--skip-trust", "-p", "hello"]
 
-    def test_gemini_long_prompt(self, with_fake_cli) -> None:
+    def test_gemini_long_prompt_omits_dash_p(self, with_fake_cli) -> None:
+        # Review finding I3: passing `-p ""` was treated as an empty prompt
+        # by some gemini versions; the stdin path now omits -p entirely.
         llm = GeminiCLILLM()
         long = "x" * (DEFAULT_STDIN_THRESHOLD + 1)
         args = llm._build_args(long)
-        assert args[1:] == ["--skip-trust", "-p", ""]
+        assert args[1:] == ["--skip-trust"]
+        assert "-p" not in args
+
+    def test_gemini_long_prompt_with_model(self, with_fake_cli) -> None:
+        llm = GeminiCLILLM(model="gemini-2.0-flash")
+        long = "x" * (DEFAULT_STDIN_THRESHOLD + 1)
+        args = llm._build_args(long)
+        assert "-p" not in args
+        assert "--model" in args
+        assert args[args.index("--model") + 1] == "gemini-2.0-flash"
 
     def test_gemini_with_model(self, with_fake_cli) -> None:
         llm = GeminiCLILLM(model="gemini-2.0-flash")

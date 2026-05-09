@@ -18,10 +18,13 @@ from trading_cli.disclaimer import DISCLAIMER_TEXT
 
 class ValidationIssue(str, Enum):
     TICKER_NOT_MENTIONED = "ticker_not_mentioned"
-    DISCLAIMER_MISSING = "disclaimer_missing"
     ACTIONABLE_LANGUAGE = "actionable_language"
     EMPTY_OUTPUT = "empty_output"
     NO_DECISION = "no_decision"
+    # Note: there is intentionally no DISCLAIMER_MISSING here. Disclaimer
+    # presence is a build_markdown_report contract (it always inserts the
+    # disclaimer at top + bottom), validated by integration tests, not a
+    # property of PM-controlled text.
 
 
 # Heuristic: pattern for actionable trade language we should NOT see in a
@@ -34,19 +37,28 @@ _ACTIONABLE_RE = re.compile(
 _DECISION_RE = re.compile(r"\b(BUY|HOLD|SELL)\b")
 
 
-def validate_pm_output(ticker: str, report: str) -> list[ValidationIssue]:
-    """Return a (possibly empty) list of issues found in the PM report."""
+def validate_pm_output(ticker: str, pm_text: str) -> list[ValidationIssue]:
+    """Validate the Portfolio Manager's decision text.
+
+    Pass the raw PM-controlled text (e.g. ``rep_ctx.final_decision``), NOT the
+    wrapped markdown report. Two reasons:
+
+    1. The wrapped report contains analyst sections that legitimately discuss
+       buy/sell scenarios — running the actionable-language regex over them
+       produces false positives.
+    2. Disclaimer presence is a contract of ``build_markdown_report`` and is
+       covered by ``tests/test_main_cli.py`` integration; it is not a property
+       of the PM's output.
+    """
     issues: list[ValidationIssue] = []
-    if not report or not report.strip():
+    if not pm_text or not pm_text.strip():
         issues.append(ValidationIssue.EMPTY_OUTPUT)
         return issues
-    if ticker.upper() not in report.upper():
+    if ticker.upper() not in pm_text.upper():
         issues.append(ValidationIssue.TICKER_NOT_MENTIONED)
-    if DISCLAIMER_TEXT not in report:
-        issues.append(ValidationIssue.DISCLAIMER_MISSING)
-    if _ACTIONABLE_RE.search(report):
+    if _ACTIONABLE_RE.search(pm_text):
         issues.append(ValidationIssue.ACTIONABLE_LANGUAGE)
-    if not _DECISION_RE.search(report):
+    if not _DECISION_RE.search(pm_text):
         issues.append(ValidationIssue.NO_DECISION)
     return issues
 

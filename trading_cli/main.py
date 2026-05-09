@@ -83,7 +83,13 @@ from trading_cli.reporting import (
 from tradingagents_cli.default_config import DEFAULT_CONFIG
 from tradingagents_cli.llm.config import AppConfig
 
-_TICKER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.-]{0,9}$")
+# Allow digit-leading tickers (e.g. 2330.TW for TSMC's Taiwan listing,
+# 0700.HK for Tencent) — required by spec §7's test universe and listed
+# explicitly in the BadParameter message below as a valid example.
+# {1,9} (not {0,9}) requires at least 2 chars total: a single-character
+# ticker like "1" is not a real symbol on any exchange and would be
+# ambiguous downstream. Review finding N3.
+_TICKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{1,9}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -195,8 +201,12 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
     rep_ctx.final_decision = _extract_decision(final_state) if final_state else ""
     report = build_markdown_report(rep_ctx)
 
-    # Validate PM output (only meaningful when we got real content).
-    issues = validate_pm_output(ticker, report)
+    # Validate the PM-controlled decision text only — NOT the wrapped report.
+    # Analyst sections legitimately discuss buy/sell scenarios, so running
+    # ACTIONABLE_LANGUAGE on the full report would produce false positives.
+    # Disclaimer presence is a contract of build_markdown_report (covered by
+    # test_main_cli.py::test_writes_report_with_disclaimer_and_validation_banner).
+    issues = validate_pm_output(ticker, rep_ctx.final_decision)
     if issues:
         report = annotate_validation(report, issues)
 

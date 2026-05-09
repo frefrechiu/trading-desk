@@ -57,8 +57,18 @@ class CliUnavailableError(CliError):
 # Output sanitization
 # ---------------------------------------------------------------------------
 
-# Full CSI/OSC/SS3 ANSI escape regex — broader than the SGR-only `\x1b\[...m`
-# pattern so it strips screen-clear and OSC title sequences too.
+# OSC sequence: ESC ] params ST, where ST is BEL (\x07) or ESC \ (\x1b\\).
+# Must run BEFORE ANSI_RE so the ESC ] introducer + parameters + terminator
+# are consumed as a single unit (full strip for the well-formed case).
+# Review finding I2.
+OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# CSI/Fe ANSI escapes. The single-byte branch INCLUDES ']' (0x5D) on
+# purpose: when an OSC sequence is truncated mid-stream (e.g. subprocess
+# killed before emitting BEL/ST), OSC_RE won't match. ANSI_RE then at
+# least consumes the bare `\x1b]` introducer so the ESC control byte
+# never reaches the LLM output. Params (e.g. `0;title`) may leak as
+# best-effort plain text — better than passing through a raw control byte.
+# Review finding N2 (orchestrator follow-up to I2).
 ANSI_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-9;?]*[ -/]*[@-~])")
 # Reasoning-leak <think>...</think> blocks. DOTALL so `.` matches newlines.
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -72,12 +82,15 @@ def sanitize_output(text: str) -> str:
     """Strip BOM, ``<think>`` blocks, ANSI escapes, and surrounding whitespace.
 
     The order matters: BOM first so subsequent regexes anchor correctly,
-    THINK blocks before ANSI (CSI inside <think> stays inside the block).
+    THINK blocks before ANSI (CSI inside <think> stays inside the block),
+    OSC before ANSI (so the OSC introducer is consumed as part of the
+    full OSC sequence rather than as a bare Fe escape).
     """
     if not text:
         return ""
     text = text.lstrip(BOM)
     text = THINK_RE.sub("", text)
+    text = OSC_RE.sub("", text)
     text = ANSI_RE.sub("", text)
     text = SPINNER_RE.sub("", text)
     return text.strip()

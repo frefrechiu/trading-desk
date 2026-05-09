@@ -43,13 +43,28 @@ class TestSanitizeOutput:
         text = "\x1b[31mred\x1b[0m\x1b[2J\x1b[Hgreen"
         assert sanitize_output(text) == "redgreen"
 
-    def test_strips_osc_ansi(self) -> None:
-        # OSC sequences (terminal title)
-        # Note: our regex matches \x1b followed by [@-Z\\-_] or [...] — OSC `\x1b]` is 0x5d which is in [@-Z\\-_].
+    def test_strips_osc_ansi_bel_terminator(self) -> None:
+        # OSC sequence with BEL (\x07) terminator must be fully consumed,
+        # not just the introducer. Review finding I2: previously the regex
+        # stripped only ESC ] and left "0;title\x07" in the output.
         text = "\x1b]0;title\x07hello"
-        # \x1b] is matched by [@-Z\\-_] (']' is 0x5d, which is in the range)
-        # Then the rest "0;title\x07" passes through unchanged.
-        assert sanitize_output(text).endswith("hello")
+        assert sanitize_output(text) == "hello"
+
+    def test_strips_osc_ansi_st_terminator(self) -> None:
+        # OSC can also be terminated by ST (ESC \).
+        text = "\x1b]2;window-title\x1b\\hello"
+        assert sanitize_output(text) == "hello"
+
+    def test_strips_unterminated_osc_introducer(self) -> None:
+        # Review finding N2: when the subprocess is killed mid-output, an
+        # OSC sequence may arrive without its BEL/ST terminator. OSC_RE
+        # won't match; ANSI_RE's `]`-inclusive single-byte branch consumes
+        # the bare `\x1b]` introducer so the ESC control byte never leaks
+        # into the LLM output. Params survive as best-effort plain text.
+        text = "\x1b]0;truncated_title"
+        out = sanitize_output(text)
+        assert "\x1b" not in out
+        assert "truncated_title" in out
 
     def test_strips_unicode_spinner_prefix(self) -> None:
         text = "⠙ Loading...\nActual response"

@@ -12,41 +12,71 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 
-def merge_log_files(log_dir: Path, out_path: Path) -> int:
+@dataclass(frozen=True)
+class MergeStats:
+    """Result of :func:`merge_log_files`.
+
+    ``written`` is the count of records emitted to ``out_path``. The other
+    fields surface silent-failure modes the merger used to swallow:
+    malformed JSONL lines (``skipped_lines``) and unreadable input files
+    (``unreadable_files``). Review finding I4.
+    """
+
+    written: int
+    skipped_lines: int
+    unreadable_files: int
+
+
+def merge_log_files(log_dir: Path, out_path: Path) -> MergeStats:
     """Merge all ``cli_calls.*.jsonl`` files in ``log_dir`` into ``out_path``.
 
-    Returns the count of records written.
+    Malformed JSONL lines and unreadable input files do NOT abort the merge —
+    log corruption shouldn't stop a postmortem — but they are counted in the
+    returned :class:`MergeStats` so callers can surface "the output is partial"
+    instead of pretending success.
     """
     log_dir = Path(log_dir)
     out_path = Path(out_path)
 
     files = sorted(log_dir.glob("cli_calls.*.jsonl"))
     records: list[tuple[str, str]] = []
+    skipped_lines = 0
+    unreadable_files = 0
     for f in files:
         try:
-            for line in f.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    obj = json.loads(line)
-                    ts = str(obj.get("ts", ""))
-                    records.append((ts, line))
-                except json.JSONDecodeError:
-                    # Drop malformed lines but don't crash — log corruption shouldn't
-                    # stop a postmortem.
-                    continue
-        except OSError:
+            text = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            # UnicodeDecodeError is a kind of "unreadable" — a log file with
+            # invalid UTF-8 bytes (rare but possible after a crash mid-write)
+            # was previously aborting the whole merge. Counted in stats so the
+            # operator sees a partial-merge warning. Review finding N1.
+            unreadable_files += 1
             continue
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                skipped_lines += 1
+                continue
+            ts = str(obj.get("ts", ""))
+            records.append((ts, line))
 
     records.sort(key=lambda r: r[0])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as fh:
         for _, line in records:
             fh.write(line + "\n")
-    return len(records)
+    return MergeStats(
+        written=len(records),
+        skipped_lines=skipped_lines,
+        unreadable_files=unreadable_files,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,8 +84,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
     parser.add_argument("--out", type=Path, default=Path("logs/combined.jsonl"))
     args = parser.parse_args(argv)
-    n = merge_log_files(args.log_dir, args.out)
-    print(f"merged {n} records -> {args.out}")
+    stats = merge_log_files(args.log_dir, args.out)
+    # Surface skipped-item warnings to stderr so they're visible to operators
+    # without polluting the stdout summary that downstream tooling may grep.
+    if stats.skipped_lines or stats.unreadable_files:
+        print(
+            f"warning: {stats.skipped_lines} malformed line(s) skipped, "
+            f"{stats.unreadable_files} unreadable file(s)",
+            file=sys.stderr,
+        )
+    print(f"merged {stats.written} records -> {args.out}")
     return 0
 
 

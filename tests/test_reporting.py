@@ -102,10 +102,13 @@ class TestValidatePmOutput:
         issues = validate_pm_output("TSM", report)
         assert ValidationIssue.TICKER_NOT_MENTIONED in issues
 
-    def test_missing_disclaimer(self) -> None:
-        report = "# TSM analysis\n\nDecision: BUY."
-        issues = validate_pm_output("TSM", report)
-        assert ValidationIssue.DISCLAIMER_MISSING in issues
+    def test_raw_pm_text_without_disclaimer_is_clean(self) -> None:
+        """The validator runs on PM-controlled text (final_decision), which
+        does NOT contain the disclaimer — disclaimer is added by the report
+        wrapper. Absence of disclaimer here must NOT raise an issue.
+        """
+        pm_text = "TSM: HOLD given mixed evidence. Re-evaluate next quarter."
+        assert validate_pm_output("TSM", pm_text) == []
 
     def test_actionable_language_flagged(self) -> None:
         report = (
