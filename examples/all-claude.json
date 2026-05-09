@@ -1,0 +1,21 @@
+{
+  "_comment": "Route every agent to claude (the fastest CLI in our smoke tests). Use this when you want a single-model run that completes in a reasonable wall-clock time.",
+  "deep_think_cli": "claude",
+  "quick_think_cli": "claude",
+  "deep_timeout": 240,
+  "quick_timeout": 120,
+  "agent_cli_mapping": {
+    "fundamentals_analyst": "claude",
+    "market_analyst": "claude",
+    "news_analyst": "claude",
+    "social_media_analyst": "claude",
+    "bull_researcher": "claude",
+    "bear_researcher": "claude",
+    "research_manager": "claude",
+    "trader": "claude",
+    "aggressive_debator": "claude",
+    "conservative_debator": "claude",
+    "neutral_debator": "claude",
+    "portfolio_manager": "claude"
+  }
+}

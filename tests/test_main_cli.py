@@ -1,0 +1,89 @@
+"""Tests for the Click entrypoint commands."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
+
+from trading_cli.main import cli
+
+
+class TestValidate:
+    def test_bad_ticker(self) -> None:
+        runner = CliRunner()
+        result = runner.invoke(cli, ["analyze", "TOOLONG_TICKER!", "--date", "2026-05-06"])
+        assert result.exit_code != 0
+        assert "ticker" in result.output.lower()
+
+    def test_bad_date(self) -> None:
+        runner = CliRunner()
+        result = runner.invoke(cli, ["analyze", "TSM", "--date", "not-a-date"])
+        assert result.exit_code != 0
+        assert "yyyy-mm-dd" in result.output.lower() or "date" in result.output.lower()
+
+    def test_invalid_depth(self) -> None:
+        runner = CliRunner()
+        result = runner.invoke(
+            cli, ["analyze", "TSM", "--date", "2026-05-06", "--depth", "ultra"]
+        )
+        assert result.exit_code != 0
+
+
+class TestConfigShow:
+    def test_emits_json(self) -> None:
+        runner = CliRunner()
+        result = runner.invoke(cli, ["config", "show"])
+        assert result.exit_code == 0
+        assert "agent_cli_mapping" in result.output
+        assert "llm_provider" in result.output
+
+
+class TestDoctor:
+    def test_runs_and_prints_table(self) -> None:
+        runner = CliRunner()
+        with patch("trading_cli.main.run_doctor") as mock_run:
+            from trading_cli.doctor import CheckRow, HealthResult
+            mock_run.return_value = (
+                [CheckRow("claude", HealthResult.OK, "/path/claude")],
+                [CheckRow("logs", HealthResult.OK, "writable")],
+            )
+            result = runner.invoke(cli, ["doctor"])
+        assert result.exit_code == 0
+        assert "claude" in result.output
+
+
+class TestAnalyzeWithFakeGraph:
+    def test_writes_report_with_disclaimer_and_validation_banner(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        runner = CliRunner()
+        from trading_cli.disclaimer import DISCLAIMER_TEXT
+
+        # Stub _run_graph to avoid yfinance/network — return a fake state
+        def fake_run_graph(config, ticker, trade_date, progress, ctx):
+            from trading_cli.reporting import AgentSection
+            ctx.add(AgentSection(title="Fundamentals", cli="claude",
+                                  content="TSM strong revenue."))
+            return (
+                {"final_trade_decision": f"HOLD — moderate confidence on {ticker}.",
+                 "fundamentals_report": "TSM strong revenue.",
+                 "trader_investment_plan": "stand pat"},
+                None,
+            )
+
+        monkeypatch.setattr("trading_cli.main._run_graph", fake_run_graph)
+        out = tmp_path / "report.md"
+        result = runner.invoke(
+            cli,
+            ["analyze", "TSM", "--date", "2026-05-06", "--depth", "quick",
+             "--output", str(out)],
+        )
+        assert result.exit_code == 0, result.output
+        assert out.exists()
+        body = out.read_text(encoding="utf-8")
+        assert "TSM" in body
+        assert DISCLAIMER_TEXT in body
+        assert "HOLD" in body

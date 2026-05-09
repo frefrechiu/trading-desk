@@ -1,0 +1,87 @@
+[project]
+name = "trading-cli"
+version = "0.1.0"
+description = "Multi-agent stock research CLI dispatching to local LLM CLIs (claude, codex, gemini)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Multi-Agent Trading Research CLI Authors" }]
+dependencies = [
+    "click>=8.1",
+    "rich>=13.0",
+    "pydantic>=2.5",
+    "langchain-core>=0.3",
+    "langgraph>=0.2",
+    "yfinance>=0.2",
+    "pandas>=2.0",
+    "tiktoken>=0.7",
+    "textual>=0.85",
+    "psutil>=5.9",
+    "filelock>=3.12",
+    "platformdirs>=4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "pytest-mock>=3.12",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+trading-cli = "trading_cli.main:cli"
+trading-desk = "trading_desk.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["trading_cli", "trading_desk", "tradingagents_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+    "-v",
+    "--strict-markers",
+    "--cov=trading_cli",
+    "--cov=tradingagents_cli/llm",
+    "--cov-report=term-missing",
+]
+markers = [
+    "integration: end-to-end tests using fake_cli (slower)",
+]
+
+[tool.coverage.report]
+fail_under = 90
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+
+[tool.coverage.run]
+omit = [
+    "tests/*",
+    "tradingagents_cli/agents/*",
+    "tradingagents_cli/graph/*",
+    "tradingagents_cli/default_config.py",
+    # trading-desk UI widgets: interactive Textual widgets are validated by
+    # App.run_test() smoke tests, not unit tests (per Define §test-strategy).
+    "trading_desk/widgets/*",
+    # The runner.py orchestrator integrates Popen + threading + Textual
+    # messages; the pure-function helpers ARE tested in test_desk_runner_helpers.
+    "trading_desk/workers/runner.py",
+    "trading_desk/app.py",
+    "trading_desk/__main__.py",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "RUF"]
+ignore = ["E501", "B008"]

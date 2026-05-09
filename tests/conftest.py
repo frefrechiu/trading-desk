@@ -1,0 +1,56 @@
+"""Shared pytest fixtures."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+FAKE_BIN_DIR = FIXTURES_DIR / "bin"
+
+
+@pytest.fixture(autouse=True)
+def _reset_singletons() -> None:
+    """Reset module-level singletons between tests so logger files don't leak."""
+    from tradingagents_cli.llm import cli_llm
+
+    cli_llm.reset_singletons_for_tests()
+    yield
+    cli_llm.reset_singletons_for_tests()
+
+
+@pytest.fixture
+def fake_cli_path() -> Path:
+    """PATH-prepended directory containing fake claude/codex/gemini shims."""
+    return FAKE_BIN_DIR
+
+
+@pytest.fixture
+def with_fake_cli(monkeypatch: pytest.MonkeyPatch, fake_cli_path: Path) -> Path:
+    """Prepend the fake-CLI bin dir to PATH so subprocess.Popen finds the shims."""
+    new_path = str(fake_cli_path) + os.pathsep + os.environ.get("PATH", "")
+    monkeypatch.setenv("PATH", new_path)
+    return fake_cli_path
+
+
+@pytest.fixture
+def fixture_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Set FAKE_CLI_FIXTURE pointing at a default success fixture."""
+    fixture_path = tmp_path / "fixture.json"
+    fixture_path.write_text(
+        '{"stdout": "FAKE_OK\\n", "stderr": "", "exit_code": 0}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_CLI_FIXTURE", str(fixture_path))
+    return fixture_path
+
+
+@pytest.fixture
+def tmp_log_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(exist_ok=True)
+    return log_dir

@@ -1,0 +1,27 @@
+Multi-Agent Trading Research CLI
+Copyright 2026 Multi-Agent Trading Research CLI Authors
+
+This product includes software developed by:
+
+  TauricResearch / TradingAgents
+  https://github.com/TauricResearch/TradingAgents
+  Licensed under the Apache License, Version 2.0
+
+The contents of `tradingagents_cli/agents/`, `tradingagents_cli/dataflows/`,
+`tradingagents_cli/llm_clients/`, and most of `tradingagents_cli/graph/` are
+vendored bit-exact from upstream TradingAgents at the commit pinned in
+`tradingagents_cli/UPSTREAM.md`. Modifications are listed in that file.
+
+This product is also conceptually inspired by:
+
+  nyldn / claude-octopus
+  https://github.com/nyldn/claude-octopus
+  Licensed under the MIT License
+
+The role-based CLI dispatch pattern (assigning each agent role to a local CLI
+tool such as `claude`, `codex`, or `gemini`) follows the philosophy of
+claude-octopus. No source code is copied from claude-octopus; the
+implementation in `tradingagents_cli/llm/` is original.
+
+This product also depends on third-party Python packages declared in
+`pyproject.toml`, each licensed under their own terms.

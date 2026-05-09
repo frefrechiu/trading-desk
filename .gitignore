@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.octo-review-snapshot/
+.claude-octopus/
+*.tmp
+*.swp

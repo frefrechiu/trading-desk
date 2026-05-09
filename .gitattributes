@@ -1,0 +1,38 @@
+* text=auto eol=lf
+
+# Source code
+*.py     text eol=lf diff=python
+*.toml   text eol=lf
+*.yaml   text eol=lf
+*.yml    text eol=lf
+*.json   text eol=lf
+*.md     text eol=lf
+*.tcss   text eol=lf
+*.css    text eol=lf
+
+# Windows-only scripts keep CRLF
+*.bat    text eol=crlf
+*.cmd    text eol=crlf
+*.ps1    text eol=crlf
+
+# Binary files (no diff/merge)
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.pdf    binary
+*.zip    binary
+*.gz     binary
+*.tar    binary
+
+# Lock files: keep but treat as generated for diffs
+uv.lock           linguist-generated=true -diff
+poetry.lock       linguist-generated=true -diff
+requirements*.txt linguist-generated=true
+
+# Vendored upstream subtree — preserve as imported
+tradingagents_cli/agents/**           linguist-vendored=true
+tradingagents_cli/dataflows/**        linguist-vendored=true
+tradingagents_cli/llm_clients/**      linguist-vendored=true
+tradingagents_cli/graph/**            linguist-vendored=true
