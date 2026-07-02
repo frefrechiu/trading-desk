@@ -55,6 +55,18 @@ def _gemini_down_canary(names, timeout_s=60.0):
     return rows
 
 
+def _codex_down_canary(names, timeout_s=60.0):
+    rows = []
+    for n in sorted(set(names)):
+        if n == "codex":
+            rows.append(CheckRow(
+                "codex", HealthResult.ERROR, "codex exit 1: not signed in",
+            ))
+        else:
+            rows.append(CheckRow(n, HealthResult.OK, "responded (stub)"))
+    return rows
+
+
 @pytest.fixture
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
@@ -130,7 +142,9 @@ class TestFailedReportContent:
         assert parsed.agents, "agent_statuses must not be empty on failure"
         by_name = {a.name: a for a in parsed.agents}
         assert by_name["news_analyst"].status == "failed"
-        assert by_name["news_analyst"].cli == "gemini"
+        # cli reflects the *configured* mapping (codex by default), not the
+        # injected historical gemini error simulated by _provider_error().
+        assert by_name["news_analyst"].cli == "codex"
         assert all(a.status in ("failed", "skipped", "completed") for a in parsed.agents)
         manifest = _read_manifest(workdir)
         assert manifest.agent_statuses
@@ -150,7 +164,7 @@ class TestPreflight:
         graph = MagicMock()
         runner = CliRunner()
         with patch("trading_cli.main._run_graph", graph), \
-             patch("trading_cli.main.run_canary", side_effect=_gemini_down_canary):
+             patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
             result = runner.invoke(cli, ["analyze", "MU", "--date", "2026-07-02"])
         assert result.exit_code == 2
         graph.assert_not_called()
@@ -159,18 +173,18 @@ class TestPreflight:
         assert "## Run Failure" in md
         parsed = _read_result(workdir)
         by_name = {a.name: a for a in parsed.agents}
-        # gemini-mapped agents failed, everything else skipped (nothing ran)
+        # codex-mapped agents failed, everything else skipped (nothing ran)
         assert by_name["news_analyst"].status == "failed"
         assert by_name["portfolio_manager"].status == "skipped"
 
     def test_explicit_fallback_remaps_and_completes(self, workdir: Path) -> None:
         def graph_ok(config, ticker, trade_date, progress, ctx):
             mapping = config["agent_cli_mapping"]
-            assert "gemini" not in set(mapping.values()), "fallback not applied"
+            assert "codex" not in set(mapping.values()), "fallback not applied"
             # Regression (observed live): the pre-graph memory reflection uses
-            # quick_think_cli (default gemini) — it must be remapped too, or
+            # quick_think_cli (default codex) — it must be remapped too, or
             # the run dies before the first agent despite the agent remap.
-            assert config["quick_think_cli"] != "gemini"
+            assert config["quick_think_cli"] != "codex"
             from trading_cli.reporting import AgentSection
 
             ctx.add(AgentSection(title="Fundamentals", cli=mapping["fundamentals_analyst"],
@@ -182,7 +196,7 @@ class TestPreflight:
 
         runner = CliRunner()
         with patch("trading_cli.main._run_graph", graph_ok), \
-             patch("trading_cli.main.run_canary", side_effect=_gemini_down_canary):
+             patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
             result = runner.invoke(
                 cli, ["analyze", "MU", "--date", "2026-07-02",
                       "--fallback-cli", "claude"]
@@ -191,12 +205,12 @@ class TestPreflight:
         assert "FALLBACK" in result.output  # loud, never silent
         parsed = _read_result(workdir)
         assert parsed.status.value == "complete"
-        assert parsed.requested_providers["news_analyst"] == "gemini"
-        assert parsed.effective_providers["news_analyst"] == "claude"
+        assert parsed.requested_providers["market_analyst"] == "codex"
+        assert parsed.effective_providers["market_analyst"] == "claude"
         assert any("provider fallback applied" in w for w in parsed.warnings)
         manifest = _read_manifest(workdir)
-        assert manifest.requested_model_assignments["news_analyst"] == "gemini"
-        assert manifest.model_assignments["news_analyst"] == "claude"
+        assert manifest.requested_model_assignments["market_analyst"] == "codex"
+        assert manifest.model_assignments["market_analyst"] == "claude"
 
     def test_fallback_provider_itself_unhealthy_fails_fast(self, workdir: Path) -> None:
         def all_down(names, timeout_s=60.0):
@@ -261,12 +275,12 @@ class TestPreflight:
         config.write_text(json.dumps({"fallback_cli": "claude"}), encoding="utf-8")
 
         def graph_ok(config_dict, ticker, trade_date, progress, ctx):
-            assert "gemini" not in set(config_dict["agent_cli_mapping"].values())
+            assert "codex" not in set(config_dict["agent_cli_mapping"].values())
             return ({"final_trade_decision": f"HOLD — balanced view on {ticker}."}, None)
 
         runner = CliRunner()
         with patch("trading_cli.main._run_graph", graph_ok), \
-             patch("trading_cli.main.run_canary", side_effect=_gemini_down_canary):
+             patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
             result = runner.invoke(
                 cli, ["analyze", "MU", "--date", "2026-07-02",
                       "--config", str(config)]
@@ -286,7 +300,7 @@ class TestPreflight:
 
         runner = CliRunner()
         with patch("trading_cli.main._run_graph", graph_ok), \
-             patch("trading_cli.main.run_canary", side_effect=_gemini_down_canary):
+             patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
             result = runner.invoke(
                 cli, ["analyze", "MU", "--date", "2026-07-02",
                       "--config", str(config), "--fallback-cli", "claude"]

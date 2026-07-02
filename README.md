@@ -99,11 +99,12 @@ Default `agent_cli_mapping` (in `tradingagents_cli/default_config.py`) routes:
 - Synthesis-heavy roles (`fundamentals_analyst`, `bull_researcher`, `trader`,
   `portfolio_manager`, `research_manager`, `conservative_debator`) → claude
 - Long-context / news roles (`news_analyst`, `social_media_analyst`,
-  `bear_researcher`, `aggressive_debator`) → gemini
+  `bear_researcher`, `aggressive_debator`) → codex
 - Numeric / indicator roles (`market_analyst`, `neutral_debator`) → codex
 
-⚠️ Wall-clock with default mapping can be 30+ min because gemini's CLI does
-extensive web research per call. For routine use, prefer Option A.
+⚠️ Gemini's individual-account CLI was retired by Google (Antigravity
+migration); it is no longer in the defaults but remains supported via
+--config.
 
 ### Output layout
 
@@ -258,13 +259,13 @@ TradingAgents uses domain-grounded names instead. The default
 |----------------|-----------------|-------------|-----|
 | `fundamentals_analyst` | fundamentals_analyst | `claude` | Synthesis-heavy reasoning |
 | `market_analyst` | technical_analyst | `codex` | Numeric / indicator-heavy |
-| `news_analyst` | news_analyst | `gemini` | Long news context windows |
-| `social_media_analyst` | sentiment_analyst | `gemini` | Long social-media context |
+| `news_analyst` | news_analyst | `codex` | Long news context windows |
+| `social_media_analyst` | sentiment_analyst | `codex` | Long social-media context |
 | `bull_researcher` | bull_researcher | `claude` | Argumentation |
-| `bear_researcher` | bear_researcher | `gemini` | Different model on purpose for diversity |
+| `bear_researcher` | bear_researcher | `codex` | Different model on purpose for diversity |
 | `research_manager` | (new in upstream) | `claude` | Synthesis between bull and bear |
 | `trader` | trader | `claude` | Decision sketch |
-| `aggressive_debator` | risk_manager (one of three) | `gemini` | Risk view diversity |
+| `aggressive_debator` | risk_manager (one of three) | `codex` | Risk view diversity |
 | `conservative_debator` | risk_manager (one of three) | `claude` | Risk view diversity |
 | `neutral_debator` | risk_manager (one of three) | `codex` | Risk view diversity |
 | `portfolio_manager` | portfolio_manager | `claude` | Final decision, deep think |

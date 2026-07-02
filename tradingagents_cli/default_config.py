@@ -32,7 +32,11 @@ DEFAULT_CONFIG = {
     # researchers, trader, risk debators). Per-agent overrides via
     # agent_cli_mapping below take precedence.
     "deep_think_cli": "claude",
-    "quick_think_cli": "gemini",
+    # codex (the OpenAI/ChatGPT CLI) replaced gemini here 2026-07-02: Google
+    # retired Gemini Code Assist for individuals (Antigravity migration), so
+    # gemini-by-default produced dead runs. gemini stays *supported* for
+    # users with working setups — set it back via a --config overlay.
+    "quick_think_cli": "codex",
     "deep_timeout": 600,
     "quick_timeout": 180,
     # Per-agent CLI dispatch. Keys are upstream agent identifiers (NOT the
@@ -41,13 +45,13 @@ DEFAULT_CONFIG = {
     "agent_cli_mapping": {
         "fundamentals_analyst": "claude",   # synthesis-heavy
         "market_analyst":       "codex",    # numeric / indicator-heavy
-        "news_analyst":         "gemini",   # long news context
-        "social_media_analyst": "gemini",   # long social-media context
+        "news_analyst":         "codex",    # long news context
+        "social_media_analyst": "codex",    # long social-media context
         "bull_researcher":      "claude",
-        "bear_researcher":      "gemini",   # deliberately different model for diversity
+        "bear_researcher":      "codex",    # deliberately different model for diversity
         "research_manager":     "claude",
         "trader":               "claude",
-        "aggressive_debator":   "gemini",
+        "aggressive_debator":   "codex",    # differs from conservative (claude) for diversity
         "conservative_debator": "claude",
         "neutral_debator":      "codex",
         "portfolio_manager":    "claude",   # final decision
