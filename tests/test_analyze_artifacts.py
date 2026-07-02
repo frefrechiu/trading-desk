@@ -80,7 +80,7 @@ class TestDefaultLayout:
         parsed = RunResult.model_validate_json(
             result_files[0].read_text(encoding="utf-8")
         )
-        assert parsed.schema_version == "1.0"
+        assert parsed.schema_version == "1.1"
         assert parsed.ticker == "NVDA"
         assert parsed.as_of == "2026-07-02"
         assert parsed.status.value == "complete"

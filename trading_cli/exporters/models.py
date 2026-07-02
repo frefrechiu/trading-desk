@@ -15,7 +15,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 
 #: Formats the ``--formats`` CLI option accepts.
 KNOWN_FORMATS = ("md", "html", "pdf", "json")
@@ -41,8 +41,12 @@ class AgentResult(BaseModel):
 
     name: str
     cli: Optional[str] = None
-    status: str = "ok"  # ok | empty | error
+    status: str = "ok"  # ok | empty | error (happy) / completed | failed | skipped (aborted)
     error: Optional[str] = None
+    # Tearsheet fields (schema 1.1), parsed best-effort from the agent's
+    # report text. None on legacy 1.0 artifacts and when extraction fails.
+    stance: Optional[str] = None  # Bullish | Bearish | Neutral
+    tldr: Optional[str] = None
 
 
 class Decision(BaseModel):
@@ -74,6 +78,10 @@ class RunResult(BaseModel):
     # (differs only when an explicit --fallback-cli remap was applied).
     requested_providers: dict[str, str] = Field(default_factory=dict)
     effective_providers: dict[str, str] = Field(default_factory=dict)
+    # Tearsheet rows (schema 1.1): one entry per pipeline agent with parsed
+    # stance/tldr — distinct from ``agents``, which holds report *sections*.
+    # Empty on legacy 1.0 artifacts.
+    tearsheet: list[AgentResult] = Field(default_factory=list)
 
 
 class ArtifactPaths(BaseModel):

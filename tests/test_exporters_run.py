@@ -98,7 +98,7 @@ class TestExportRun:
         result = RunResult.model_validate_json(
             artifacts.result_path.read_text(encoding="utf-8")
         )
-        assert result.schema_version == "1.0"
+        assert result.schema_version == "1.1"
         assert result.ticker == "TSM"
         assert result.as_of == "2026-07-02"
         assert result.decision.rating == "BUY"
