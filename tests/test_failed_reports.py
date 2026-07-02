@@ -67,6 +67,13 @@ def _codex_down_canary(names, timeout_s=60.0):
     return rows
 
 
+def _all_down_canary(names, timeout_s=60.0):
+    return [
+        CheckRow(n, HealthResult.ERROR, f"{n} exit 1: dead")
+        for n in sorted(set(names))
+    ]
+
+
 @pytest.fixture
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
@@ -165,7 +172,9 @@ class TestPreflight:
         runner = CliRunner()
         with patch("trading_cli.main._run_graph", graph), \
              patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
-            result = runner.invoke(cli, ["analyze", "MU", "--date", "2026-07-02"])
+            result = runner.invoke(
+                cli, ["analyze", "MU", "--date", "2026-07-02",
+                      "--strict-providers"])
         assert result.exit_code == 2
         graph.assert_not_called()
         assert "--fallback-cli" in result.output  # actionable message
@@ -402,3 +411,121 @@ class TestTuiFailedRunDiscovery:
         assert len(metas) == 1
         assert metas[0].status == "failed"
         assert metas[0].decision is None
+
+
+class TestAutoFallback:
+    """Spec §4.1: a dead provider auto-remaps to the first healthy CLI."""
+
+    def _graph_ok_no_codex(self, config, ticker, trade_date, progress, ctx):
+        mapping = config["agent_cli_mapping"]
+        assert "codex" not in set(mapping.values()), "auto-fallback not applied"
+        assert config["quick_think_cli"] != "codex"
+        from trading_cli.reporting import AgentSection
+
+        ctx.add(AgentSection(title="Fundamentals", cli=mapping["fundamentals_analyst"],
+                             content=f"{ticker} data."))
+        return ({"final_trade_decision": f"HOLD — balanced view on {ticker}."}, None)
+
+    def test_auto_remap_when_provider_dead(self, workdir: Path) -> None:
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", self._graph_ok_no_codex), \
+             patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
+            result = runner.invoke(cli, ["analyze", "MU", "--date", "2026-07-02"])
+        assert result.exit_code == 0, result.output
+        assert "FALLBACK" in result.output
+        parsed = _read_result(workdir)
+        assert parsed.status.value == "complete"
+        assert parsed.requested_providers["market_analyst"] == "codex"
+        assert parsed.effective_providers["market_analyst"] == "claude"
+        assert any("provider fallback applied (auto-selected)" in w
+                   for w in parsed.warnings)
+        manifest = _read_manifest(workdir)
+        assert "empty_output" not in manifest.validation_issues
+
+    def test_auto_remap_with_gemini_config_regression(self, workdir: Path) -> None:
+        """The observed 2026-07-02 failure: gemini-bearing config, no flag."""
+        mapping = {
+            "fundamentals_analyst": "claude", "market_analyst": "codex",
+            "news_analyst": "gemini", "social_media_analyst": "gemini",
+            "bull_researcher": "claude", "bear_researcher": "gemini",
+            "research_manager": "claude", "trader": "claude",
+            "aggressive_debator": "gemini", "conservative_debator": "claude",
+            "neutral_debator": "codex", "portfolio_manager": "claude",
+        }
+        cfg = workdir / "config.json"
+        cfg.write_text(json.dumps(
+            {"agent_cli_mapping": mapping, "quick_think_cli": "gemini"}
+        ), encoding="utf-8")
+
+        def graph_ok(config, ticker, trade_date, progress, ctx):
+            assert "gemini" not in set(config["agent_cli_mapping"].values())
+            assert config["quick_think_cli"] != "gemini"
+            from trading_cli.reporting import AgentSection
+            ctx.add(AgentSection(title="Fundamentals", cli="claude",
+                                 content=f"{ticker} data."))
+            return ({"final_trade_decision": f"BUY — strong case on {ticker}."}, None)
+
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", graph_ok), \
+             patch("trading_cli.main.run_canary", side_effect=_gemini_down_canary):
+            result = runner.invoke(
+                cli, ["analyze", "MU", "--date", "2026-07-02",
+                      "--config", str(cfg)])
+        assert result.exit_code == 0, result.output
+        parsed = _read_result(workdir)
+        assert parsed.effective_providers["news_analyst"] == "claude"
+        manifest = _read_manifest(workdir)
+        assert "empty_output" not in manifest.validation_issues
+
+    def test_all_providers_dead_fails_fast(self, workdir: Path) -> None:
+        graph = MagicMock()
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", graph), \
+             patch("trading_cli.main.run_canary", side_effect=_all_down_canary):
+            result = runner.invoke(cli, ["analyze", "MU", "--date", "2026-07-02"])
+        assert result.exit_code == 2
+        graph.assert_not_called()
+        assert "doctor --canary" in result.output
+
+    def test_strict_providers_fails_fast(self, workdir: Path) -> None:
+        graph = MagicMock()
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", graph), \
+             patch("trading_cli.main.run_canary", side_effect=_codex_down_canary):
+            result = runner.invoke(
+                cli, ["analyze", "MU", "--date", "2026-07-02",
+                      "--strict-providers"])
+        assert result.exit_code == 2
+        graph.assert_not_called()
+        assert "--fallback-cli" in result.output
+
+    def test_explicit_fallback_beats_auto_selection(self, workdir: Path) -> None:
+        # claude down: auto would pick codex (next in preference order);
+        # the explicit flag must win instead.
+        def claude_down(names, timeout_s=60.0):
+            rows = []
+            for n in sorted(set(names)):
+                if n == "claude":
+                    rows.append(CheckRow("claude", HealthResult.ERROR,
+                                         "claude exit 1: dead"))
+                else:
+                    rows.append(CheckRow(n, HealthResult.OK, "responded (stub)"))
+            return rows
+
+        def graph_ok(config, ticker, trade_date, progress, ctx):
+            from trading_cli.reporting import AgentSection
+            ctx.add(AgentSection(title="Fundamentals",
+                                 cli=config["agent_cli_mapping"]["fundamentals_analyst"],
+                                 content=f"{ticker} data."))
+            return ({"final_trade_decision": f"HOLD — {ticker}."}, None)
+
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", graph_ok), \
+             patch("trading_cli.main.run_canary", side_effect=claude_down):
+            result = runner.invoke(
+                cli, ["analyze", "MU", "--date", "2026-07-02",
+                      "--fallback-cli", "gemini"])
+        assert result.exit_code == 0, result.output
+        parsed = _read_result(workdir)
+        assert parsed.effective_providers["fundamentals_analyst"] == "gemini"
+        assert not any("(auto-selected)" in w for w in parsed.warnings)

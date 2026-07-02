@@ -205,16 +205,22 @@ def cli() -> None:
                default=None,
                help="Explicit fallback provider: when a configured provider fails the "
                     "preflight canary, its agents are LOUDLY remapped to this CLI. "
-                    "Without this option a failed preflight aborts before the graph run.")
+                    "Without this option the first healthy CLI (claude, codex, gemini "
+                    "order) is auto-selected; --strict-providers aborts instead.")
 @click.option("--preflight/--no-preflight", "preflight", default=True, show_default=True,
                help="Send a tiny canary prompt to each configured provider before the "
                     "(expensive) graph run to catch auth/eligibility failures early.")
+@click.option("--strict-providers", "strict_providers", is_flag=True, default=False,
+               show_default=True,
+               help="Fail fast when a configured provider fails the preflight "
+                    "canary, instead of auto-remapping its agents to a healthy CLI.")
 @click.pass_context
 def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
             debate_rounds: int | None, output_path: Path | None,
             config_path: Path | None, formats_spec: str | None,
             reports_dir: Path | None, outputs_dir_opt: Path | None,
-            pdf_backend: str, fallback_cli: str | None, preflight: bool) -> None:
+            pdf_backend: str, fallback_cli: str | None, preflight: bool,
+            strict_providers: bool) -> None:
     """Run multi-agent research on TICKER for the given DATE."""
     console = _make_console()
     console.print(DISCLAIMER_TEXT)
@@ -263,14 +269,15 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
     config["max_risk_discuss_rounds"] = max(1, debate_rounds)
 
     # Provider preflight: catch auth/eligibility failures with a cheap canary
-    # BEFORE the 15-30 minute graph run. Remapping only happens with an
-    # explicit --fallback-cli, and is printed + recorded — never silent.
+    # BEFORE the 15-30 minute graph run. Dead providers are remapped to a
+    # healthy CLI (explicit --fallback-cli wins; otherwise auto-selected) and
+    # every remap is printed + recorded — never silent.
     requested_mapping = dict(config.get("agent_cli_mapping", {}))
     preflight_error: RunError | None = None
     fallback_notes: list[str] = []
     if preflight:
         preflight_error, fallback_notes = _run_preflight(
-            console, config, requested_mapping, fallback_cli,
+            console, config, requested_mapping, fallback_cli, strict_providers,
         )
 
     progress = ProgressStreamer(console)
@@ -382,13 +389,16 @@ def _run_preflight(
     config: dict[str, Any],
     requested_mapping: dict[str, str],
     fallback_cli: str | None,
+    strict_providers: bool = False,
 ) -> tuple[RunError | None, list[str]]:
-    """Canary every configured provider; apply an explicit fallback remap.
+    """Canary every configured provider; remap dead providers to a healthy one.
 
-    Returns ``(preflight_error, fallback_notes)``. On error the caller skips
-    the graph run and produces a failed-but-informative report. Remapping
-    happens ONLY with an explicit ``--fallback-cli`` and is printed and
-    recorded — never silent.
+    Returns ``(preflight_error, fallback_notes)``. Remapping is never silent:
+    it is printed, recorded in result.json/manifest.json, and surfaced on the
+    report. Without an explicit ``--fallback-cli``, the target is auto-selected
+    as the first canary-healthy provider in ``_FALLBACK_CLIS`` order;
+    ``--strict-providers`` restores the old fail-fast behavior. If every
+    provider fails the canary, the run aborts before anything expensive runs.
     """
     providers = _configured_providers(config, requested_mapping)
     console.print(f"[dim]Preflight: canary check for {', '.join(providers)}…[/dim]")
@@ -404,21 +414,45 @@ def _run_preflight(
 
     failed_names = {r.name for r in failed_rows}
     first = failed_rows[0]
+    auto_selected = False
     if fallback_cli is None:
-        suggestion = next(
-            (c for c in _FALLBACK_CLIS if c not in failed_names), _FALLBACK_CLIS[0]
+        if strict_providers:
+            suggestion = next(
+                (c for c in _FALLBACK_CLIS if c not in failed_names), _FALLBACK_CLIS[0]
+            )
+            console.print(
+                f"[red]Provider preflight failed:[/red] {first.name}: {first.detail}\n"
+                f"Fix the provider (run [bold]trading-cli doctor --canary[/bold]), "
+                f"re-run with [bold]--fallback-cli {suggestion}[/bold] to remap its "
+                f"agents explicitly, or drop [bold]--strict-providers[/bold] to let "
+                f"the run auto-remap."
+            )
+            return RunError(
+                message=f"provider preflight failed: {first.name}: {first.detail}",
+                cli=first.name,
+                kind="preflight",
+            ), []
+        healthy_names = {r.name for r in rows if r.healthy}
+        fallback_cli = next(
+            (c for c in _FALLBACK_CLIS if c in healthy_names), None
         )
-        console.print(
-            f"[red]Provider preflight failed:[/red] {first.name}: {first.detail}\n"
-            f"Fix the provider (run [bold]trading-cli doctor --canary[/bold]), "
-            f"re-run with [bold]--fallback-cli {suggestion}[/bold] to remap its "
-            f"agents explicitly, or skip preflight with [bold]--no-preflight[/bold]."
-        )
-        return RunError(
-            message=f"provider preflight failed: {first.name}: {first.detail}",
-            cli=first.name,
-            kind="preflight",
-        ), []
+        if fallback_cli is None:
+            details = "; ".join(f"{r.name}: {r.detail}" for r in failed_rows)
+            console.print(
+                f"[red]Provider preflight failed:[/red] every configured provider "
+                f"failed the canary — {details}\n"
+                f"Fix at least one provider (run "
+                f"[bold]trading-cli doctor --canary[/bold]) and re-run."
+            )
+            return RunError(
+                message=(
+                    "provider preflight failed: all configured providers failed "
+                    f"the canary: {details}"
+                ),
+                cli=first.name,
+                kind="preflight",
+            ), []
+        auto_selected = True
 
     if fallback_cli in failed_names:
         return RunError(
@@ -461,7 +495,8 @@ def _run_preflight(
             config[key] = fallback_cli
             remapped_think.append(key)
     note = (
-        f"provider fallback applied: {', '.join(sorted(failed_names))} failed the "
+        f"provider fallback applied{' (auto-selected)' if auto_selected else ''}: "
+        f"{', '.join(sorted(failed_names))} failed the "
         f"canary; remapped {len(remapped)} agent(s) to {fallback_cli!r}: "
         f"{', '.join(remapped)}"
     )
