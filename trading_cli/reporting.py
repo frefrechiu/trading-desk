@@ -86,6 +86,10 @@ class ReportContext:
     cli_mapping: dict[str, str] = field(default_factory=dict)
     sections: list[AgentSection] = field(default_factory=list)
     final_decision: str = ""
+    # Raw per-agent report texts (agent key → text), captured at graph
+    # translation for tearsheet stance/TLDR extraction. Sections above hold
+    # the *stripped* presentation text; these keep the contract lines.
+    agent_texts: dict[str, str] = field(default_factory=dict)
 
     def add(self, section: AgentSection) -> None:
         self.sections.append(section)

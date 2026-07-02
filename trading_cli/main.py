@@ -93,6 +93,7 @@ from trading_cli.exporters.models import (
     extract_rating,
 )
 from trading_cli.exporters.pdf import PDF_BACKENDS
+from trading_cli.exporters.tearsheet import build_tearsheet_rows, strip_contract_lines
 from trading_cli.progress import ProgressStreamer
 from trading_cli.reporting import (
     AgentSection,
@@ -658,6 +659,12 @@ def _export_artifacts(
             ))
 
     effective_mapping = dict(config.get("agent_cli_mapping", {}))
+    status_by_agent = (
+        {a.name: a.status for a in agent_statuses} if agent_statuses else None
+    )
+    tearsheet_rows = build_tearsheet_rows(
+        rep_ctx.agent_texts, effective_mapping, status_by_agent,
+    )
     warnings = [f"graph run degraded: {run_error}"] if run_error else []
     warnings.extend(fallback_notes or [])
 
@@ -678,6 +685,7 @@ def _export_artifacts(
         warnings=warnings,
         requested_providers=requested_mapping or effective_mapping,
         effective_providers=effective_mapping,
+        tearsheet=tearsheet_rows,
     )
 
     return export_run(
@@ -726,6 +734,64 @@ def _print_artifacts(console: Console, artifacts: ReportArtifacts,
             console.print(f"  {label:<12} [bold]{path}[/bold]")
     for warning in manifest.warnings:
         console.print(f"[yellow]warning:[/yellow] {warning}")
+
+
+def _apply_final_state(rep_ctx: ReportContext, final_state: dict | None,
+                       config: dict[str, Any]) -> None:
+    """Translate graph state into report sections + tearsheet agent texts.
+
+    Sections get contract lines stripped (they'd repeat in the appendix);
+    ``rep_ctx.agent_texts`` keeps the raw text so the tearsheet extractor
+    sees the STANCE/TLDR lines.
+    """
+    section_map = [
+        ("Fundamentals analysis", "fundamentals_analyst", "fundamentals_report"),
+        ("Market analysis",        "market_analyst",       "market_report"),
+        ("News analysis",          "news_analyst",         "news_report"),
+        ("Social media analysis",  "social_media_analyst", "sentiment_report"),
+    ]
+    cli_map = config.get("agent_cli_mapping", {})
+    for title, agent_name, state_key in section_map:
+        content = final_state.get(state_key, "") if isinstance(final_state, dict) else ""
+        rep_ctx.add(AgentSection(
+            title=title, cli=cli_map.get(agent_name),
+            content=strip_contract_lines(str(content)),
+        ))
+    if isinstance(final_state, dict):
+        debate = final_state.get("investment_debate_state") or {}
+        rep_ctx.add(AgentSection(
+            title="Bull vs. bear debate",
+            content=strip_contract_lines(str(debate.get("history", ""))),
+        ))
+        risk = final_state.get("risk_debate_state") or {}
+        rep_ctx.add(AgentSection(
+            title="Risk discussion",
+            content=strip_contract_lines(str(risk.get("history", ""))),
+        ))
+        rep_ctx.add(AgentSection(
+            title="Trader proposal",
+            cli=cli_map.get("trader"),
+            content=strip_contract_lines(str(final_state.get("trader_investment_plan", ""))),
+        ))
+        rep_ctx.add(AgentSection(
+            title="Portfolio manager decision",
+            cli=cli_map.get("portfolio_manager"),
+            content=str(final_state.get("final_trade_decision", "")),
+        ))
+        rep_ctx.agent_texts = {
+            "fundamentals_analyst": str(final_state.get("fundamentals_report", "") or ""),
+            "market_analyst": str(final_state.get("market_report", "") or ""),
+            "news_analyst": str(final_state.get("news_report", "") or ""),
+            "social_media_analyst": str(final_state.get("sentiment_report", "") or ""),
+            "bull_researcher": str(debate.get("bull_history", "") or ""),
+            "bear_researcher": str(debate.get("bear_history", "") or ""),
+            "research_manager": str(final_state.get("investment_plan", "") or ""),
+            "trader": str(final_state.get("trader_investment_plan", "") or ""),
+            "aggressive_debator": str(risk.get("aggressive_history", "") or ""),
+            "conservative_debator": str(risk.get("conservative_history", "") or ""),
+            "neutral_debator": str(risk.get("neutral_history", "") or ""),
+            "portfolio_manager": str(final_state.get("final_trade_decision", "") or ""),
+        }
 
 
 def _run_graph(
@@ -780,37 +846,7 @@ def _run_graph(
         )
 
     # Translate state into report sections.
-    section_map = [
-        ("Fundamentals analysis", "fundamentals_analyst", "fundamentals_report"),
-        ("Market analysis",        "market_analyst",       "market_report"),
-        ("News analysis",          "news_analyst",         "news_report"),
-        ("Social media analysis",  "social_media_analyst", "sentiment_report"),
-    ]
-    cli_map = config.get("agent_cli_mapping", {})
-    for title, agent_name, state_key in section_map:
-        content = final_state.get(state_key, "") if isinstance(final_state, dict) else ""
-        rep_ctx.add(AgentSection(title=title, cli=cli_map.get(agent_name), content=content))
-    if isinstance(final_state, dict):
-        debate = final_state.get("investment_debate_state") or {}
-        rep_ctx.add(AgentSection(
-            title="Bull vs. bear debate",
-            content=str(debate.get("history", "")),
-        ))
-        risk = final_state.get("risk_debate_state") or {}
-        rep_ctx.add(AgentSection(
-            title="Risk discussion",
-            content=str(risk.get("history", "")),
-        ))
-        rep_ctx.add(AgentSection(
-            title="Trader proposal",
-            cli=cli_map.get("trader"),
-            content=str(final_state.get("trader_investment_plan", "")),
-        ))
-        rep_ctx.add(AgentSection(
-            title="Portfolio manager decision",
-            cli=cli_map.get("portfolio_manager"),
-            content=str(final_state.get("final_trade_decision", "")),
-        ))
+    _apply_final_state(rep_ctx, final_state, config)
     return (final_state if isinstance(final_state, dict) else None), None
 
 
