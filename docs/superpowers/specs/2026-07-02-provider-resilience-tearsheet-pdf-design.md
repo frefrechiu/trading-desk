@@ -205,3 +205,5 @@ Extends existing suites (`tests/test_failed_reports.py`, `tests/test_exporters_*
 | Page-1 layout | One-page tearsheet (C) + memo thesis paragraph (from B) | decision dashboard (A); research memo (B) |
 | Tearsheet data source | Prompt output contract + regex extraction, heuristic fallback | post-run LLM summarizer; heuristics only |
 | Gemini replacement | codex (ChatGPT CLI) takes all former gemini slots | mixed claude/codex redistribution; new "chatgpt" provider (codex already is OpenAI's ChatGPT CLI) |
+| Structured-agent tearsheet sourcing (plan) | RM/trader/PM stance+TLDR derive from existing structured fields (**Recommendation**/**Action**/**Rating** + **Rationale**/**Reasoning**/**Executive Summary**); thesis = Executive Summary; conviction = new PortfolioDecision field | blanket STANCE/TLDR/THESIS contract lines on all prompts |
+| Tearsheet persistence (plan) | new `RunResult.tearsheet` list (12 per-agent rows); `agents` keeps section semantics | enriching/re-keying the existing `agents` list |
