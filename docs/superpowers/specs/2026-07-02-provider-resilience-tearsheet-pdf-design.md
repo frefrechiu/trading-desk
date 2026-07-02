@@ -79,11 +79,12 @@ summary layer — a reader must wade through 12 agents' prose to find the verdic
 
 ### 4.3 Defaults change
 
-In `tradingagents_cli/default_config.py`:
+In `tradingagents_cli/default_config.py`, every former gemini slot moves to
+`codex` (the OpenAI/ChatGPT CLI — user decision 2026-07-02), which also keeps
+the original model-diversity intent between opposing roles:
 
-- `quick_think_cli`: `gemini` → `claude`.
-- Reassign the four gemini agents preserving model diversity between opposing
-  roles: `news_analyst` → `claude`, `social_media_analyst` → `claude`,
+- `quick_think_cli`: `gemini` → `codex`.
+- `news_analyst` → `codex`, `social_media_analyst` → `codex`,
   `bear_researcher` → `codex` (differs from bull_researcher's claude),
   `aggressive_debator` → `codex` (differs from conservative_debator's claude).
 
@@ -203,3 +204,4 @@ Extends existing suites (`tests/test_failed_reports.py`, `tests/test_exporters_*
 | PDF audience | Finance-literate others (must stand alone) | self only; non-finance readers |
 | Page-1 layout | One-page tearsheet (C) + memo thesis paragraph (from B) | decision dashboard (A); research memo (B) |
 | Tearsheet data source | Prompt output contract + regex extraction, heuristic fallback | post-run LLM summarizer; heuristics only |
+| Gemini replacement | codex (ChatGPT CLI) takes all former gemini slots | mixed claude/codex redistribution; new "chatgpt" provider (codex already is OpenAI's ChatGPT CLI) |
