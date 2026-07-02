@@ -204,6 +204,16 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+    conviction: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=10,
+        description=(
+            "Conviction in the rating on a 1-10 scale (10 = highest). "
+            "Calibrate to how strongly and unanimously the analysts' evidence "
+            "supports the rating."
+        ),
+    )
 
 
 def render_pm_decision(decision: PortfolioDecision) -> str:
@@ -225,4 +235,6 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])
     if decision.time_horizon:
         parts.extend(["", f"**Time Horizon**: {decision.time_horizon}"])
+    if decision.conviction is not None:
+        parts.extend(["", f"**Conviction**: {decision.conviction}/10"])
     return "\n".join(parts)

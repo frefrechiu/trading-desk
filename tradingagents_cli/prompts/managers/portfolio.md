@@ -1,6 +1,6 @@
 ---
 id: portfolio_manager
-version: 1
+version: 2
 output_schema: PortfolioDecision
 placeholders: instrument_context, research_plan, trader_plan, lessons_line, history, language_instruction
 ---
@@ -26,4 +26,4 @@ As the Portfolio Manager, synthesize the risk analysts' debate and deliver the f
 
 ---
 
-Be decisive and ground every conclusion in specific evidence from the analysts.{language_instruction}
+Be decisive and ground every conclusion in specific evidence from the analysts. State your conviction in the rating as a **Conviction**: <n>/10 line (1 = speculative, 10 = highest confidence).{language_instruction}
