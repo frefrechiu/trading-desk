@@ -941,6 +941,46 @@ def doctor(ctx: click.Context, canary: bool, config_path: Path | None) -> None:
     ctx.exit(exit_code)
 
 
+@cli.command()
+@click.option("--mode", type=click.Choice(["cli", "api"]), default=None,
+               help="Connection mode: provider CLIs (subscription login) or API keys.")
+@click.option("--provider", default=None,
+               help="Provider name (cli mode: claude|codex|gemini; api mode: "
+                    "openai, anthropic, google, ollama, openrouter, xai, "
+                    "deepseek, qwen, glm, azure).")
+@click.option("--quick-model", "quick", default=None,
+               help="Quick-think model (api mode) or CLI name (cli mode).")
+@click.option("--deep-model", "deep", default=None,
+               help="Deep-think model (api mode) or CLI name (cli mode).")
+@click.option("--api-key-env", "api_key_env", default=None, metavar="VAR",
+               help="Read the API key from this env var (values are never flags).")
+@click.option("--base-url", "base_url", default=None,
+               help="Override the provider base URL (e.g. a local Ollama).")
+@click.option("--verify/--no-verify", "verify", default=True, show_default=True,
+               help="Validate the chosen provider with one tiny live call.")
+@click.option("--yes", "assume_yes", is_flag=True, default=False,
+               help="Non-interactive: fail instead of prompting.")
+@click.pass_context
+def setup(ctx: click.Context, mode: str | None, provider: str | None,
+          quick: str | None, deep: str | None, api_key_env: str | None,
+          base_url: str | None, verify: bool, assume_yes: bool) -> None:
+    """Guided setup: choose your AI provider (CLI login or API key)."""
+    console = _make_console()
+    if assume_yes or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        if not mode or not provider:
+            raise click.UsageError(
+                "Non-interactive setup needs --mode and --provider "
+                "(add --quick-model/--deep-model for providers without a catalog).")
+        from trading_cli.setup.wizard import run_noninteractive
+
+        ctx.exit(run_noninteractive(
+            console, mode=mode, provider=provider, quick=quick, deep=deep,
+            api_key_env=api_key_env, base_url=base_url, verify=verify))
+    from trading_cli.setup.wizard import run_wizard
+
+    ctx.exit(run_wizard(console, verify=verify))
+
+
 @cli.group(name="config")
 def config_group() -> None:
     """Inspect / manage configuration."""
