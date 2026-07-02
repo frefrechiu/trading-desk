@@ -107,7 +107,8 @@ def export_run(
     html_path: Path | None = None
     if want_html or want_pdf:
         try:
-            html_path = export_html(report_markdown, title, run_dir / "report.html")
+            html_path = export_html(report_markdown, title,
+                                    run_dir / "report.html", result=result)
             artifacts.html_path = html_path
             export_status["html"] = ExportState.OK
         except Exception as exc:  # markdown/template edge cases must not kill md+json
