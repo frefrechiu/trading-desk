@@ -41,6 +41,19 @@ def _fake_pdf_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("trading_cli.exporters.weasyprint_available", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_tradingagents_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point $TRADINGAGENTS_HOME at a tmp dir for every test.
+
+    Protects the suite from a developer's real ~/.tradingagents/config.json
+    (which would silently change defaults under test) and protects the
+    developer's real config from tests that write setup files.
+    """
+    home = tmp_path / "tradingagents-home"
+    monkeypatch.setenv("TRADINGAGENTS_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def fake_cli_path() -> Path:
     """PATH-prepended directory containing fake claude/codex/gemini shims."""
