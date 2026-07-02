@@ -22,6 +22,20 @@ def _reset_singletons() -> None:
     cli_llm.reset_singletons_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _fake_pdf_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PDF is in DEFAULT_FORMATS: default-format CLI tests must not launch a
+    real Edge/Chrome. Backend-logic tests patch the pdf module directly
+    (tests/test_exporters_pdf.py) or override this patch locally."""
+    from trading_cli.exporters.pdf import PdfOutcome
+
+    def fake_export_pdf(html_path, dest, backend="auto", timeout_s=120.0):
+        Path(dest).write_bytes(b"%PDF-1.7\nfake\n")
+        return PdfOutcome(True, "fake")
+
+    monkeypatch.setattr("trading_cli.exporters.export_pdf", fake_export_pdf)
+
+
 @pytest.fixture
 def fake_cli_path() -> Path:
     """PATH-prepended directory containing fake claude/codex/gemini shims."""

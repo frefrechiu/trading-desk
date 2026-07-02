@@ -71,7 +71,7 @@ class TestDefaultLayout:
         assert (run_dirs[0] / "report.html").exists()
         assert (run_dirs[0] / "result.json").exists()
         assert (run_dirs[0] / "manifest.json").exists()
-        assert not (run_dirs[0] / "report.pdf").exists()  # pdf is opt-in
+        assert (run_dirs[0] / "report.pdf").exists()  # pdf ships by default
 
     def test_result_json_contents(self, workdir: Path) -> None:
         result = _invoke(["NVDA", "--date", "2026-07-02"])

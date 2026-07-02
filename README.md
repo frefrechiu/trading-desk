@@ -32,10 +32,11 @@ pip install -e .[dev]   # optional: test/dev tools
 pip install -e .[pdf]   # optional: weasyprint PDF backend (needs GTK on Windows)
 ```
 
-PDF export is optional. Without the `pdf` extra, `--formats pdf` uses a
-locally installed Chrome/Edge in headless mode (Edge ships with Windows 11,
-so this usually works with zero extra installs). `trading-cli doctor` shows
-which PDF backends are available.
+PDF export is on by default (uses local Edge/Chrome when weasyprint is
+absent). Without the `pdf` extra, PDF export uses a locally installed
+Chrome/Edge in headless mode (Edge ships with Windows 11, so this usually
+works with zero extra installs). `trading-cli doctor` shows which PDF
+backends are available.
 
 ### With uv
 
@@ -117,7 +118,7 @@ reports/
 outputs/
   {TICKER}_{DATE}_{RUN_ID}/
     report.html                      # rendered from the markdown (print stylesheet)
-    report.pdf                       # optional (--formats pdf)
+    report.pdf                       # default (auto backend; skipped when none available)
     result.json                      # machine-readable run result (schema_version 1.0)
     manifest.json                    # config, model assignments, timings, artifact paths
 ```
@@ -148,7 +149,7 @@ trading-cli analyze <TICKER> --date YYYY-MM-DD
                               [--debate-rounds N]
                               [--output PATH]
                               [--config PATH]
-                              [--formats md,html,pdf,json]   # default: md,html,json
+                              [--formats md,html,pdf,json]   # default: md,html,pdf,json
                               [--reports-dir PATH]           # default: reports/
                               [--outputs-dir PATH]           # default: outputs/
                               [--pdf-backend auto|weasyprint|chromium]

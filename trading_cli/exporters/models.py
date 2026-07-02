@@ -20,8 +20,9 @@ SCHEMA_VERSION = "1.1"
 #: Formats the ``--formats`` CLI option accepts.
 KNOWN_FORMATS = ("md", "html", "pdf", "json")
 
-#: Default formats for new-layout runs (PDF is opt-in: heavy optional dep).
-DEFAULT_FORMATS = ("md", "html", "json")
+#: Default formats for new-layout runs. PDF ships by default (spec §5.5):
+#: export_pdf degrades gracefully (failure warning) when no backend exists.
+DEFAULT_FORMATS = ("md", "html", "pdf", "json")
 
 
 class RunStatus(str, Enum):
