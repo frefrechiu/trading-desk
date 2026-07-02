@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -145,11 +146,12 @@ class TestBuildRegistry:
 
 
 class TestBindToolsStub:
-    def test_bind_tools_returns_self_unchanged(self) -> None:
+    def test_bind_tools_returns_clone(self) -> None:
         llm = ClaudeCLILLM()
         bound = llm.bind_tools([])
-        # No-op: binding returns the same instance so the chain construction works.
-        assert bound is llm
+        # Binding returns a clone so the original instance remains clean.
+        assert bound is not llm
+        assert isinstance(bound, ClaudeCLILLM)
 
     def test_bind_tools_with_real_tools_doesnt_crash(self) -> None:
         # Simulate the analyst pattern: chain = prompt | llm.bind_tools(tools)
@@ -225,7 +227,67 @@ class TestMessagesToPrompt:
         assert _messages_to_prompt([]) == ""
 
 
-class TestEndToEndFakeCli:
+class TestToolCallingV2:
+    def test_bind_tools_stores_tools(self) -> None:
+        from langchain_core.tools import tool
+
+        @tool
+        def my_tool(x: int) -> int:
+            """sum tool"""
+            return x
+
+        llm = ClaudeCLILLM()
+        bound = llm.bind_tools([my_tool])
+        assert bound is not llm  # should be a clone
+        assert bound.tools == [my_tool]
+        assert "my_tool" in str(bound._identifying_params["tools"])
+
+    def test_generate_injects_instructions(self, with_fake_cli, tmp_log_dir) -> None:
+        from langchain_core.tools import tool
+
+        @tool
+        def my_tool(x: int) -> int:
+            """sum tool"""
+            return x
+
+        llm = ClaudeCLILLM(log_dir=str(tmp_log_dir)).bind_tools([my_tool])
+        
+        with patch.object(llm, "_make_invoker") as mock_invoker:
+            mock_invoker.return_value.run.return_value = "OK"
+            llm.invoke("hello")
+            
+            # Verify prompt injection
+            args, prompt = mock_invoker.return_value.run.call_args[0]
+            assert "### TOOL USE INSTRUCTIONS" in prompt
+            assert "my_tool" in prompt
+            assert "<tool_call" in prompt
+
+    def test_parse_tool_calls_from_output(self, with_fake_cli, tmp_log_dir, monkeypatch, tmp_path) -> None:
+        llm = ClaudeCLILLM(log_dir=str(tmp_log_dir))
+        
+        # Simulate output with a tool call
+        output = 'Thought: I need data.\n<tool_call name="get_fundamentals">{"ticker": "AAPL"}</tool_call>'
+        fixture = tmp_path / "tool_call.json"
+        fixture.write_text(
+            f'{{"stdout": {json.dumps(output)}, "stderr": "", "exit_code": 0}}',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("FAKE_CLI_FIXTURE", str(fixture))
+        
+        result = llm.invoke("hello")
+        assert len(result.tool_calls) == 1
+        assert result.tool_calls[0]["name"] == "get_fundamentals"
+        assert result.tool_calls[0]["args"] == {"ticker": "AAPL"}
+        assert "call_0_get_fundamentals" in result.tool_calls[0]["id"]
+
+    def test_messages_to_prompt_renders_history(self) -> None:
+        msgs = [
+            AIMessage(content="Thinking...", tool_calls=[{"name": "t1", "args": {"a": 1}, "id": "1"}]),
+            ToolMessage(content="Result", tool_call_id="1"),
+        ]
+        prompt = _messages_to_prompt(msgs)
+        assert '<tool_call name="t1">{"a": 1}</tool_call>' in prompt
+        assert "### ToolResult\nResult" in prompt
     def test_invoke_returns_sanitized_stdout(
         self, with_fake_cli, fixture_env, tmp_log_dir
     ) -> None:

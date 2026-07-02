@@ -50,10 +50,18 @@ class HistoryPane(Container):
         table = self.query_one("#history-table", DataTable)
         table.clear()
         for i, m in enumerate(self._metas):
+            # Failed/partial runs have no decision — surface the run status
+            # instead of a blank so the row explains itself.
+            if m.decision:
+                verdict = m.decision
+            elif m.status and m.status != "complete":
+                verdict = f"[red]{m.status.upper()}[/red]"
+            else:
+                verdict = "—"
             table.add_row(
                 m.ticker,
                 str(m.trade_date),
-                m.decision or "—",
+                verdict,
                 f"{m.size_bytes // 1024} KB",
                 m.mtime.strftime("%Y-%m-%d %H:%M"),
                 key=str(i),

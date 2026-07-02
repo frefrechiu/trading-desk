@@ -29,7 +29,13 @@ a 728-line / 100 KB report in 16.8 min (12 agents, all OK), ending in a structur
 ```powershell
 pip install -e .
 pip install -e .[dev]   # optional: test/dev tools
+pip install -e .[pdf]   # optional: weasyprint PDF backend (needs GTK on Windows)
 ```
+
+PDF export is optional. Without the `pdf` extra, `--formats pdf` uses a
+locally installed Chrome/Edge in headless mode (Edge ships with Windows 11,
+so this usually works with zero extra installs). `trading-cli doctor` shows
+which PDF backends are available.
 
 ### With uv
 
@@ -99,14 +105,38 @@ Default `agent_cli_mapping` (in `tradingagents_cli/default_config.py`) routes:
 ⚠️ Wall-clock with default mapping can be 30+ min because gemini's CLI does
 extensive web research per call. For routine use, prefer Option A.
 
-The report lands at `outputs/{TICKER}_{DATE}.md`. JSONL call logs go to
-`logs/cli_calls.<pid>.jsonl` (per-PID files; merge with
+### Output layout
+
+Each run gets a collision-safe run ID (`YYYYMMDDTHHMMSS-xxxx`) and produces:
+
+```
+reports/
+  {TICKER}_{DATE}_{RUN_ID}.md        # human-readable markdown report
+
+outputs/
+  {TICKER}_{DATE}_{RUN_ID}/
+    report.html                      # rendered from the markdown (print stylesheet)
+    report.pdf                       # optional (--formats pdf)
+    result.json                      # machine-readable run result (schema_version 1.0)
+    manifest.json                    # config, model assignments, timings, artifact paths
+```
+
+All artifacts are written atomically; reruns of the same ticker+date get a
+new run ID and never overwrite previous runs. `result.json` and
+`manifest.json` are Pydantic-validated (`trading_cli/exporters/models.py`).
+HTML/PDF are derived from the markdown text: LLM output is treated as
+untrusted, so raw HTML in it is escaped, and the page ships a restrictive
+CSP with no scripts. If HTML or PDF generation fails, the markdown and JSON
+artifacts are kept and the run reports partial success (exit 1).
+
+JSONL call logs go to `logs/cli_calls.<pid>.jsonl` (per-PID files; merge with
 `python -m tradingagents_cli.llm.merge_logs --log-dir logs --out logs/combined.jsonl`).
 
 Exit codes:
 
 - `0` — clean run, all agents OK, PM produced a decision, no validation issues
-- `1` — partial: report written but at least one agent failed or PM output failed validation
+- `1` — partial: report written but at least one agent failed, PM output
+  failed validation, or an optional HTML/PDF export failed
 - `2` — hard failure: no decision possible
 
 ### Commands
@@ -117,10 +147,63 @@ trading-cli analyze <TICKER> --date YYYY-MM-DD
                               [--debate-rounds N]
                               [--output PATH]
                               [--config PATH]
+                              [--formats md,html,pdf,json]   # default: md,html,json
+                              [--reports-dir PATH]           # default: reports/
+                              [--outputs-dir PATH]           # default: outputs/
+                              [--pdf-backend auto|weasyprint|chromium]
+                              [--fallback-cli claude|codex|gemini]
+                              [--preflight | --no-preflight] # default: preflight on
 
-trading-cli doctor [--canary]
+trading-cli doctor [--canary] [--config PATH]
 trading-cli config show
 ```
+
+Provider preflight: before the (15-30 min) graph run, `analyze` sends a tiny
+canary prompt to each provider in the active `agent_cli_mapping`. A provider
+that fails auth/eligibility (e.g. gemini's "migrate to Antigravity" error)
+aborts the run immediately with a clear message — or, with an explicit
+`--fallback-cli claude`, its agents are loudly remapped to the fallback
+(recorded in `result.json` `requested_providers`/`effective_providers` and the
+manifest's `requested_model_assignments`; never silent). Failed runs still
+produce all artifacts, with a `## Run Failure` section naming the provider,
+affected agent, error, per-agent completed/failed/skipped statuses, and the
+recovery commands. `trading-cli doctor --canary` runs the same probes
+standalone. The preflight covers every provider the config can invoke —
+including `quick_think_cli`/`deep_think_cli`, which handle out-of-node calls
+like the pre-graph memory reflection — and the fallback remaps those keys
+too. For a persistent fallback (e.g. for `trading-desk` runs), set
+`"fallback_cli": "claude"` in your `--config` JSON; the CLI flag overrides it.
+
+Examples:
+
+```powershell
+# default: markdown + HTML + JSON artifacts
+trading-cli analyze TSM --date 2026-05-06 --depth quick
+
+# add a PDF (requires weasyprint extra OR a local Chrome/Edge)
+trading-cli analyze TSM --date 2026-05-06 --formats md,html,pdf,json
+
+# custom artifact locations
+trading-cli analyze TSM --date 2026-05-06 --reports-dir D:\research\reports --outputs-dir D:\research\outputs
+
+# legacy mode: exactly one markdown file, nothing else (pre-multi-format behaviour)
+trading-cli analyze TSM --date 2026-05-06 --output outputs\TSM_2026-05-06.md
+```
+
+### Migration notes (multi-format layout)
+
+- **Old behaviour**: one file at `outputs/{TICKER}_{DATE}.md`, silently
+  overwritten on rerun. **New default**: the layout above, rerun-safe.
+- `--output PATH` *without* `--formats` reproduces the old behaviour exactly
+  (single markdown file at PATH, no other artifacts). With `--formats`, the
+  markdown goes to PATH and the other artifacts to the outputs dir.
+- Existing `outputs/*.md` reports remain visible in the TUI's History pane;
+  new runs are discovered through their `manifest.json` instead of filename
+  parsing.
+- Agent prompt text now lives in `tradingagents_cli/prompts/**/*.md` (YAML
+  frontmatter: `id`, `version`, `output_schema`, `placeholders`). Tools,
+  graph wiring, and Pydantic schemas remain in Python. Prompt files are
+  packaged into wheels; the loader validates placeholders at load time.
 
 ## Quickstart — `trading-desk` (interactive TUI)
 
@@ -136,8 +219,8 @@ The TUI has four panes:
 |---|---|
 | **Watchlist** (sidebar) | Tickers you care about. Press `a` to add, `Delete` to remove, `Enter` to open the latest report. |
 | **Runner** (tab) | Live view of an in-progress analysis: progress bar (0/12 → 12/12 with ETA), per-agent status table, chronological log. |
-| **History** (tab) | All reports under `outputs/` sorted newest-first. `Enter` to open. |
-| **Report** (tab) | Markdown viewer with TOC. `n`/`p` to flip through reports. |
+| **History** (tab) | All reports (manifest-based runs + legacy `outputs/*.md`) sorted newest-first. `Enter` to open. |
+| **Report** (tab) | Markdown viewer with TOC. `n`/`p` to flip through reports; `o`/`v`/`f` open the Markdown/HTML/PDF artifact in the OS default app. |
 
 Key bindings:
 
@@ -147,6 +230,7 @@ r          run analysis on selected ticker
 Esc        cancel running analysis (kills the trading-cli subprocess tree)
 ?          show help toast
 n / p      next / previous report (in Report pane)
+o / v / f  open Markdown / HTML / PDF artifact externally (in Report pane)
 F5         refresh history pane
 q          quit
 ```
@@ -360,12 +444,18 @@ Per spec §4.4 — explicitly NOT built:
 ## Testing
 
 ```powershell
-pytest                       # full suite — 160 tests (113 trading-cli + 47 trading-desk)
+pytest                       # full suite
 pytest -m 'not integration'  # skip the .cmd-shim integration tests
-pytest --cov                 # with coverage (≥90% required, currently 91.6%)
+pytest --cov                 # with coverage (≥90% required, currently 93.3%)
 ```
 
-Current state: **160 tests pass, 91.6% total coverage**.
+Current state: **479 tests pass, 93.3% total coverage** (plus 1 skipped
+wheel-build test that runs only when `build`/`hatchling` is installed).
+New coverage areas: prompt loading + placeholder validation, artifact
+naming and collision safety, result/manifest JSON schemas, HTML
+sanitization of untrusted LLM output, PDF backend success/failure,
+partial-export recovery, manifest-based TUI discovery, and Unicode
+Windows paths.
 
 - trading-cli: 113 tests, `cli_llm.py` at 97% (spec required ≥90%)
 - trading-desk: 47 tests, including Textual `App.run_test()` smoke tests,

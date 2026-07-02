@@ -36,7 +36,8 @@ from trading_desk.messages import (
     AnalysisStarted,
     RunnerLine,
 )
-from trading_desk.paths import logs_dir, outputs_dir, project_root
+from trading_desk.paths import logs_dir, project_root
+from trading_desk.store.reports import latest_run_report
 from trading_desk.workers.log_tail import tail_jsonl
 from trading_desk.workers.process_tree import kill_process_tree
 
@@ -194,9 +195,13 @@ def run_analysis(
     tail_stop.set()
     tail_thread.join(timeout=2)
 
-    # Locate the produced report.
-    report_path = (output_path or outputs_dir(project) / f"{ticker.upper()}_{trade_date}.md")
-    found = report_path if report_path.exists() else None
+    # Locate the produced report. With an explicit --output we know the
+    # path; otherwise prefer manifest-based discovery of the new
+    # multi-format layout, falling back to the legacy outputs/*.md file.
+    if output_path is not None:
+        found = output_path if output_path.exists() else None
+    else:
+        found = latest_run_report(ticker, trade_date, project)
 
     app.post_message(AnalysisFinished(ticker=ticker, returncode=returncode, report_path=found))
 

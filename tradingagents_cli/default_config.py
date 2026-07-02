@@ -55,6 +55,12 @@ DEFAULT_CONFIG = {
     # When True (default), unmapped agents raise at config load time. Set to
     # False to silently fall back to deep_think_cli (not recommended).
     "agent_cli_mapping_strict": True,
+    # Persistent equivalent of `analyze --fallback-cli`: when a configured
+    # provider fails the preflight canary, remap its agents to this CLI
+    # (loudly, recorded in result.json/manifest.json). None disables fallback;
+    # the --fallback-cli flag overrides this key. Useful for trading-desk
+    # runs, which pass their --config file through to trading-cli.
+    "fallback_cli": None,
     # ----------------------------------------------------------------------
     # CLI-dispatch fork additions (end)
     # ----------------------------------------------------------------------

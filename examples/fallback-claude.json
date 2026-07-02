@@ -1,0 +1,4 @@
+{
+  "_comment": "Keep the default multi-CLI mapping, but if a provider fails the preflight canary (e.g. gemini's Antigravity eligibility error), loudly remap its agents — and quick/deep_think_cli — to claude instead of aborting. Use: trading-cli analyze MU --date 2026-07-02 --config examples/fallback-claude.json  (or trading-desk --config examples/fallback-claude.json).",
+  "fallback_cli": "claude"
+}

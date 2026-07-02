@@ -61,5 +61,10 @@ def outputs_dir(project: Path | None = None) -> Path:
     return (project or project_root()) / "outputs"
 
 
+def reports_dir(project: Path | None = None) -> Path:
+    """Markdown reports for the multi-format layout (reports/{T}_{D}_{RUN}.md)."""
+    return (project or project_root()) / "reports"
+
+
 def logs_dir(project: Path | None = None) -> Path:
     return (project or project_root()) / "logs"

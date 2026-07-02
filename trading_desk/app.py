@@ -178,6 +178,7 @@ class TradingDeskApp(App[None]):
             "  r       run analysis on selected ticker\n"
             "  Esc     cancel running analysis\n"
             "  n / p   next / prev report (in Report pane)\n"
+            "  o / v / f   open report as Markdown / HTML / PDF (Report pane)\n"
             "  F5      refresh history pane\n"
             "  ? or h  show this help\n"
             "  q       quit",
@@ -201,6 +202,11 @@ class TradingDeskApp(App[None]):
         # column is populated from the first frame, not just after each
         # agent completes its 60-100s call.
         try:
+            # Verified defect fix: _load_config was never imported here, so
+            # this always raised NameError (swallowed below) and the CLI
+            # column prefill silently never worked.
+            from trading_cli.main import _load_config
+
             cfg = _load_config(self.config_path)
             runner.set_cli_mapping(cfg.get("agent_cli_mapping", {}))
         except Exception:

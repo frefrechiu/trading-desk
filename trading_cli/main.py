@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -70,8 +71,28 @@ from trading_cli.doctor import (
     check_writable_dir,
     doctor_exit_code,
     is_codex_on_native_windows,
+    pdf_backend_checks,
+    run_canary,
     run_doctor,
 )
+from trading_cli.exporters import (
+    DEFAULT_FORMATS,
+    allocate_run_id,
+    export_run,
+    parse_formats,
+)
+from trading_cli.exporters.fsio import atomic_write_text
+from trading_cli.exporters.models import (
+    AgentResult,
+    Decision,
+    ReportArtifacts,
+    RunManifest,
+    RunResult,
+    RunStatus,
+    SourceRef,
+    extract_rating,
+)
+from trading_cli.exporters.pdf import PDF_BACKENDS
 from trading_cli.progress import ProgressStreamer
 from trading_cli.reporting import (
     AgentSection,
@@ -91,6 +112,21 @@ from tradingagents_cli.llm.config import AppConfig
 # ambiguous downstream. Review finding N3.
 _TICKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{1,9}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+_FALLBACK_CLIS = ("claude", "codex", "gemini")
+
+
+@dataclass
+class RunError:
+    """Structured graph/provider failure — str() keeps legacy message shape."""
+
+    message: str
+    cli: str | None = None
+    agent_label: str | None = None
+    kind: str = "error"  # preflight | provider_error | import_error | init_error | graph_error
+
+    def __str__(self) -> str:
+        return self.message
 
 
 def _validate_ticker(ctx: click.Context, param: click.Parameter, value: str) -> str:
@@ -146,17 +182,57 @@ def cli() -> None:
 @click.option("--debate-rounds", type=int, default=None,
                help="Override the debate-rounds count. Defaults from --depth.")
 @click.option("--output", "output_path", type=click.Path(path_type=Path), default=None,
-               help="Output markdown path. Defaults to outputs/<TICKER>_<DATE>.md.")
+               help="Legacy markdown output path. Without --formats this writes ONLY "
+                    "the markdown report to the given path (pre-multi-format behaviour); "
+                    "with --formats, the markdown goes here and other artifacts go to "
+                    "the outputs dir.")
 @click.option("--config", "config_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
                default=None, help="Optional JSON config to overlay on the defaults.")
+@click.option("--formats", "formats_spec", default=None, metavar="LIST",
+               help="Comma-separated artifact formats: md,html,pdf,json. "
+                    f"Default: {','.join(DEFAULT_FORMATS)}.")
+@click.option("--reports-dir", "reports_dir", default=None,
+               type=click.Path(path_type=Path, file_okay=False),
+               help="Directory for markdown reports. Default: reports/")
+@click.option("--outputs-dir", "outputs_dir_opt", default=None,
+               type=click.Path(path_type=Path, file_okay=False),
+               help="Directory for per-run artifact folders. Default: outputs/")
+@click.option("--pdf-backend", "pdf_backend", type=click.Choice(list(PDF_BACKENDS)),
+               default="auto", show_default=True,
+               help="PDF renderer: weasyprint (pip extra), chromium (local Chrome/Edge), "
+                    "or auto (try both).")
+@click.option("--fallback-cli", "fallback_cli", type=click.Choice(list(_FALLBACK_CLIS)),
+               default=None,
+               help="Explicit fallback provider: when a configured provider fails the "
+                    "preflight canary, its agents are LOUDLY remapped to this CLI. "
+                    "Without this option a failed preflight aborts before the graph run.")
+@click.option("--preflight/--no-preflight", "preflight", default=True, show_default=True,
+               help="Send a tiny canary prompt to each configured provider before the "
+                    "(expensive) graph run to catch auth/eligibility failures early.")
 @click.pass_context
 def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
             debate_rounds: int | None, output_path: Path | None,
-            config_path: Path | None) -> None:
+            config_path: Path | None, formats_spec: str | None,
+            reports_dir: Path | None, outputs_dir_opt: Path | None,
+            pdf_backend: str, fallback_cli: str | None, preflight: bool) -> None:
     """Run multi-agent research on TICKER for the given DATE."""
     console = _make_console()
     console.print(DISCLAIMER_TEXT)
     console.print()
+    started_at = datetime.now(timezone.utc)
+
+    # Legacy contract: `--output PATH` alone reproduces the pre-multi-format
+    # behaviour exactly (one markdown file at PATH, nothing else). Adding
+    # --formats opts into the artifact pipeline alongside the custom md path.
+    legacy_only = output_path is not None and formats_spec is None
+    try:
+        formats = parse_formats(formats_spec) if formats_spec else set(DEFAULT_FORMATS)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--formats") from exc
+    if output_path is not None:
+        # Naming a markdown destination implies wanting the markdown, even if
+        # --formats omitted "md" — otherwise PATH would silently stay empty.
+        formats.add("md")
 
     try:
         config = _load_config(config_path)
@@ -165,6 +241,20 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
         ctx.exit(2)
         return  # ctx.exit raises only in standalone mode; explicit return for tests
 
+    # --fallback-cli flag wins; otherwise honour the config's persistent
+    # "fallback_cli" key (lets trading-desk runs opt in via their --config).
+    if fallback_cli is None:
+        config_fallback = config.get("fallback_cli")
+        if config_fallback is not None:
+            if config_fallback not in _FALLBACK_CLIS:
+                console.print(
+                    f"[red]Config error:[/red] fallback_cli must be one of "
+                    f"{', '.join(_FALLBACK_CLIS)}, got {config_fallback!r}"
+                )
+                ctx.exit(2)
+                return
+            fallback_cli = config_fallback
+
     # Map depth → debate rounds (overridable).
     depth_to_rounds = {"quick": 0, "standard": 1, "deep": 3}
     if debate_rounds is None:
@@ -172,8 +262,16 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
     config["max_debate_rounds"] = debate_rounds
     config["max_risk_discuss_rounds"] = max(1, debate_rounds)
 
-    output_path = output_path or Path("outputs") / f"{ticker}_{trade_date}.md"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    # Provider preflight: catch auth/eligibility failures with a cheap canary
+    # BEFORE the 15-30 minute graph run. Remapping only happens with an
+    # explicit --fallback-cli, and is printed + recorded — never silent.
+    requested_mapping = dict(config.get("agent_cli_mapping", {}))
+    preflight_error: RunError | None = None
+    fallback_notes: list[str] = []
+    if preflight:
+        preflight_error, fallback_notes = _run_preflight(
+            console, config, requested_mapping, fallback_cli,
+        )
 
     progress = ProgressStreamer(console)
     rep_ctx = ReportContext(
@@ -192,10 +290,26 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
 
     # Try to run the real LangGraph. If yfinance/tradingagents_cli fail to import
     # (transitive dep missing), fall back to a thin stub so the CLI still
-    # produces a valid (degraded) report rather than crashing.
-    final_state, run_error = _run_graph(config, ticker, trade_date, progress, rep_ctx)
-    if run_error is not None:
-        console.print(f"[yellow]Graph run degraded:[/yellow] {run_error}")
+    # produces a valid (degraded) report rather than crashing. A failed
+    # preflight skips the graph entirely — nothing expensive runs.
+    if preflight_error is not None:
+        final_state: dict | None = None
+        run_error: RunError | None = preflight_error
+        console.print(f"[red]Preflight failed:[/red] {preflight_error}")
+    else:
+        final_state, run_error = _run_graph(config, ticker, trade_date, progress, rep_ctx)
+        if run_error is not None:
+            console.print(f"[yellow]Graph run degraded:[/yellow] {run_error}")
+
+    # A graph/provider failure must never yield a metadata-only report:
+    # derive per-agent outcomes and add a visible "## Run Failure" section
+    # with the provider error and recovery instructions.
+    agent_statuses: list[AgentResult] | None = None
+    if run_error is not None and final_state is None:
+        agent_statuses = _derive_failed_agent_statuses(
+            dict(config.get("agent_cli_mapping", {})), run_error,
+        )
+        _add_failure_section(rep_ctx, run_error, agent_statuses)
 
     # Build report from collected sections.
     rep_ctx.final_decision = _extract_decision(final_state) if final_state else ""
@@ -210,15 +324,373 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
     if issues:
         report = annotate_validation(report, issues)
 
-    output_path.write_text(report, encoding="utf-8")
-    console.print(f"\nReport written to [bold]{output_path}[/bold]")
+    export_failed = False
+    if legacy_only:
+        assert output_path is not None
+        atomic_write_text(output_path, report)
+        console.print(f"\nReport written to [bold]{output_path}[/bold]")
+    else:
+        artifacts, manifest = _export_artifacts(
+            report=report,
+            rep_ctx=rep_ctx,
+            config=config,
+            run_error=run_error,
+            issues=issues,
+            formats=formats,
+            reports_dir=reports_dir or Path("reports"),
+            outputs_dir=outputs_dir_opt or Path("outputs"),
+            markdown_override=output_path,
+            pdf_backend=pdf_backend,
+            started_at=started_at,
+            depth=depth,
+            debate_rounds=debate_rounds,
+            config_path=config_path,
+            agent_statuses=agent_statuses,
+            requested_mapping=requested_mapping,
+            fallback_notes=fallback_notes,
+        )
+        _print_artifacts(console, artifacts, manifest)
+        export_failed = bool(manifest.warnings)
 
-    # Exit code wiring per spec §3.4.
+    # Exit code wiring per spec §3.4; a failed optional export (html/pdf)
+    # degrades to partial success (exit 1) while md/json are retained.
     if run_error and not rep_ctx.final_decision:
         ctx.exit(2)
-    if run_error or issues:
+    if run_error or issues or export_failed:
         ctx.exit(1)
     ctx.exit(0)
+
+
+#: Config keys whose provider is invoked OUTSIDE agent nodes (e.g. the
+#: pre-graph memory reflection uses quick_think_cli). They must be canaried
+#: and fallback-remapped too, or a run can die before the first agent.
+_THINK_CLI_KEYS = ("quick_think_cli", "deep_think_cli")
+
+
+def _configured_providers(config: dict[str, Any], mapping: dict[str, str]) -> list[str]:
+    """Every provider the active configuration can invoke."""
+    providers = set(mapping.values())
+    for key in _THINK_CLI_KEYS:
+        value = config.get(key)
+        if value:
+            providers.add(value)
+    return sorted(providers)
+
+
+def _run_preflight(
+    console: Console,
+    config: dict[str, Any],
+    requested_mapping: dict[str, str],
+    fallback_cli: str | None,
+) -> tuple[RunError | None, list[str]]:
+    """Canary every configured provider; apply an explicit fallback remap.
+
+    Returns ``(preflight_error, fallback_notes)``. On error the caller skips
+    the graph run and produces a failed-but-informative report. Remapping
+    happens ONLY with an explicit ``--fallback-cli`` and is printed and
+    recorded — never silent.
+    """
+    providers = _configured_providers(config, requested_mapping)
+    console.print(f"[dim]Preflight: canary check for {', '.join(providers)}…[/dim]")
+    rows = run_canary(providers)
+    for row in rows:
+        colour = "green" if row.healthy else "red"
+        console.print(
+            f"  [{colour}]{row.status.value:<10}[/{colour}] {row.name}  {row.detail}"
+        )
+    failed_rows = [r for r in rows if not r.healthy]
+    if not failed_rows:
+        return None, []
+
+    failed_names = {r.name for r in failed_rows}
+    first = failed_rows[0]
+    if fallback_cli is None:
+        suggestion = next(
+            (c for c in _FALLBACK_CLIS if c not in failed_names), _FALLBACK_CLIS[0]
+        )
+        console.print(
+            f"[red]Provider preflight failed:[/red] {first.name}: {first.detail}\n"
+            f"Fix the provider (run [bold]trading-cli doctor --canary[/bold]), "
+            f"re-run with [bold]--fallback-cli {suggestion}[/bold] to remap its "
+            f"agents explicitly, or skip preflight with [bold]--no-preflight[/bold]."
+        )
+        return RunError(
+            message=f"provider preflight failed: {first.name}: {first.detail}",
+            cli=first.name,
+            kind="preflight",
+        ), []
+
+    if fallback_cli in failed_names:
+        return RunError(
+            message=(
+                f"fallback provider {fallback_cli!r} failed the canary too: "
+                f"{next(r.detail for r in failed_rows if r.name == fallback_cli)}"
+            ),
+            cli=fallback_cli,
+            kind="preflight",
+        ), []
+    if fallback_cli not in {r.name for r in rows}:
+        fb_row = run_canary([fallback_cli])[0]
+        console.print(
+            f"  [{'green' if fb_row.healthy else 'red'}]{fb_row.status.value:<10}"
+            f"[/{'green' if fb_row.healthy else 'red'}] {fb_row.name}  {fb_row.detail}"
+        )
+        if not fb_row.healthy:
+            return RunError(
+                message=(
+                    f"fallback provider {fallback_cli!r} failed the canary: "
+                    f"{fb_row.detail}"
+                ),
+                cli=fallback_cli,
+                kind="preflight",
+            ), []
+
+    effective = {
+        agent: (fallback_cli if cli_name in failed_names else cli_name)
+        for agent, cli_name in requested_mapping.items()
+    }
+    # Replace (don't mutate) — config's nested dict may be shared with
+    # DEFAULT_CONFIG via the shallow copy in _load_config.
+    config["agent_cli_mapping"] = effective
+    remapped = sorted(a for a, c in requested_mapping.items() if c in failed_names)
+    # The quick/deep think CLIs are invoked outside agent nodes (pre-graph
+    # memory reflection): remap them too or the run dies before any agent.
+    remapped_think = []
+    for key in _THINK_CLI_KEYS:
+        if config.get(key) in failed_names:
+            config[key] = fallback_cli
+            remapped_think.append(key)
+    note = (
+        f"provider fallback applied: {', '.join(sorted(failed_names))} failed the "
+        f"canary; remapped {len(remapped)} agent(s) to {fallback_cli!r}: "
+        f"{', '.join(remapped)}"
+    )
+    if remapped_think:
+        note += f"; also remapped {', '.join(remapped_think)}"
+    console.print(f"[yellow]FALLBACK:[/yellow] {note}")
+    return None, [note]
+
+
+#: JSONL statuses that mean the agent's last call did not succeed.
+_LOG_FAIL_STATUSES = {
+    "auth_error", "ineligible", "not_found", "exit_error",
+    "timeout", "rate_limited", "empty",
+}
+
+
+def _agent_outcomes_from_jsonl(log_path: Path) -> dict[str, str]:
+    """Last logged status per agent for THIS process's run log."""
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    outcomes: dict[str, str] = {}
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        agent = rec.get("agent")
+        if agent:
+            outcomes[str(agent)] = str(rec.get("status", ""))
+    return outcomes
+
+
+def _derive_failed_agent_statuses(
+    mapping: dict[str, str], run_error: RunError
+) -> list[AgentResult]:
+    """completed / failed / skipped per configured agent when the graph aborts.
+
+    Sources: the per-process JSONL call log (which agents actually ran and
+    how their last call ended) plus the failure's structured context.
+    Preflight failures never ran anything: the failed provider's agents are
+    ``failed``, everything else ``skipped``.
+    """
+    outcomes: dict[str, str] = {}
+    if run_error.kind != "preflight":
+        try:
+            from tradingagents_cli.llm.cli_llm import get_logger
+
+            outcomes = _agent_outcomes_from_jsonl(get_logger().path)
+        except Exception:
+            outcomes = {}
+
+    statuses: list[AgentResult] = []
+    for agent, cli_name in sorted(mapping.items()):
+        last = outcomes.get(agent)
+        if run_error.kind == "preflight":
+            if cli_name == run_error.cli:
+                status, error = "failed", str(run_error)
+            else:
+                status, error = "skipped", None
+        elif agent == run_error.agent_label:
+            status, error = "failed", str(run_error)
+        elif last in _LOG_FAIL_STATUSES:
+            status, error = "failed", f"last call status: {last}"
+        elif last == "ok":
+            status, error = "completed", None
+        else:
+            status, error = "skipped", None
+        statuses.append(AgentResult(name=agent, cli=cli_name, status=status, error=error))
+    return statuses
+
+
+def _add_failure_section(
+    rep_ctx: ReportContext,
+    run_error: RunError,
+    agent_statuses: list[AgentResult],
+) -> None:
+    """Append the human-readable '## Run Failure' section to the report."""
+    def _names(status: str) -> str:
+        names = [a.name for a in agent_statuses if a.status == status]
+        return ", ".join(f"`{n}`" for n in names) if names else "*none*"
+
+    failed_cli = run_error.cli or "unknown"
+    fallback_suggestion = next(
+        (c for c in _FALLBACK_CLIS if c != run_error.cli), _FALLBACK_CLIS[0]
+    )
+    if run_error.agent_label:
+        affected = run_error.agent_label
+    elif run_error.kind == "preflight":
+        affected = "preflight (before any agent ran)"
+    else:
+        affected = "unattributed call (outside agent nodes)"
+    content = "\n".join([
+        f"- **Failed provider**: `{failed_cli}`",
+        f"- **Affected agent**: `{affected}`",
+        f"- **Error**: {run_error.message}",
+        f"- **Completed agents**: {_names('completed')}",
+        f"- **Failed agents**: {_names('failed')}",
+        f"- **Skipped agents**: {_names('skipped')}",
+        "",
+        "**Recovery** — verify providers, then re-run (optionally with an explicit fallback):",
+        "",
+        "```",
+        "trading-cli doctor --canary",
+        f"trading-cli analyze {rep_ctx.ticker} --date {rep_ctx.trade_date} "
+        f"--fallback-cli {fallback_suggestion}",
+        "```",
+    ])
+    rep_ctx.add(AgentSection(title="Run Failure", content=content))
+
+
+def _export_artifacts(
+    *,
+    report: str,
+    rep_ctx: ReportContext,
+    config: dict[str, Any],
+    run_error: RunError | None,
+    issues: list,
+    formats: set[str],
+    reports_dir: Path,
+    outputs_dir: Path,
+    markdown_override: Path | None,
+    pdf_backend: str,
+    started_at: datetime,
+    depth: str,
+    debate_rounds: int | None,
+    config_path: Path | None,
+    agent_statuses: list[AgentResult] | None = None,
+    requested_mapping: dict[str, str] | None = None,
+    fallback_notes: list[str] | None = None,
+) -> tuple[ReportArtifacts, RunManifest]:
+    """Assemble RunResult from the run state and write all artifacts."""
+    ticker, trade_date = rep_ctx.ticker, rep_ctx.trade_date
+    run_id = allocate_run_id(ticker, trade_date, reports_dir, outputs_dir)
+
+    if run_error and not rep_ctx.final_decision:
+        status = RunStatus.FAILED
+    elif run_error or issues:
+        status = RunStatus.PARTIAL
+    else:
+        status = RunStatus.COMPLETE
+
+    if agent_statuses is not None:
+        # Graph aborted: per-agent completed/failed/skipped derived from the
+        # call log + failure context (never an empty agents list).
+        agents = agent_statuses
+    else:
+        agents = []
+        for section in rep_ctx.sections:
+            if section.error is not None:
+                agent_status, error = "error", section.error
+            elif section.content.strip():
+                agent_status, error = "ok", None
+            else:
+                agent_status, error = "empty", None
+            agents.append(AgentResult(
+                name=section.title, cli=section.cli, status=agent_status, error=error,
+            ))
+
+    effective_mapping = dict(config.get("agent_cli_mapping", {}))
+    warnings = [f"graph run degraded: {run_error}"] if run_error else []
+    warnings.extend(fallback_notes or [])
+
+    result = RunResult(
+        run_id=run_id,
+        ticker=ticker,
+        as_of=trade_date,
+        status=status,
+        decision=Decision(
+            rating=extract_rating(rep_ctx.final_decision),
+            text=rep_ctx.final_decision,
+        ),
+        agents=agents,
+        sources=[
+            SourceRef(agent=agent, cli=cli_name)
+            for agent, cli_name in sorted(rep_ctx.cli_mapping.items())
+        ],
+        warnings=warnings,
+        requested_providers=requested_mapping or effective_mapping,
+        effective_providers=effective_mapping,
+    )
+
+    return export_run(
+        report_markdown=report,
+        result=result,
+        run_config={
+            "depth": depth,
+            "debate_rounds": debate_rounds,
+            "formats": sorted(formats),
+            "pdf_backend": pdf_backend,
+            "config_path": str(config_path) if config_path else None,
+            # Effective out-of-node providers (post-fallback): the memory
+            # reflection and any unmapped-agent defaults use these.
+            "quick_think_cli": config.get("quick_think_cli"),
+            "deep_think_cli": config.get("deep_think_cli"),
+        },
+        model_assignments=effective_mapping,
+        requested_model_assignments=requested_mapping or effective_mapping,
+        validation_issues=[issue.value for issue in issues],
+        formats=formats,
+        reports_dir=reports_dir,
+        outputs_dir=outputs_dir,
+        project_root=Path.cwd(),
+        started_at=started_at,
+        markdown_override=markdown_override,
+        pdf_backend=pdf_backend,
+        provenance={
+            "generator": f"trading-cli {__version__}",
+            "upstream": "TauricResearch/TradingAgents (vendored; see tradingagents_cli/UPSTREAM.md)",
+        },
+    )
+
+
+def _print_artifacts(console: Console, artifacts: ReportArtifacts,
+                     manifest: RunManifest) -> None:
+    console.print(f"\nRun [bold]{artifacts.run_id}[/bold] artifacts:")
+    rows = [
+        ("markdown", artifacts.markdown_path),
+        ("html", artifacts.html_path),
+        ("pdf", artifacts.pdf_path),
+        ("result.json", artifacts.result_path),
+        ("manifest", artifacts.manifest_path),
+    ]
+    for label, path in rows:
+        if path is not None:
+            console.print(f"  {label:<12} [bold]{path}[/bold]")
+    for warning in manifest.warnings:
+        console.print(f"[yellow]warning:[/yellow] {warning}")
 
 
 def _run_graph(
@@ -227,21 +699,30 @@ def _run_graph(
     trade_date: str,
     progress: ProgressStreamer,
     rep_ctx: ReportContext,
-) -> tuple[dict | None, str | None]:
+) -> tuple[dict | None, RunError | None]:
     """Run the TradingAgents graph; return (final_state, error_or_None).
 
     Wrapped in a top-level try so a missing transitive dep produces a
-    soft failure (degraded report) rather than a stack trace.
+    soft failure (degraded report) rather than a stack trace. Provider
+    failures (CliError subclasses) carry ``cli``/``agent`` context which is
+    propagated into the RunError for the failure report.
     """
+    from tradingagents_cli.llm.invoker import redact_secrets
+
     try:
         from tradingagents_cli.graph.trading_graph import TradingAgentsGraph
     except ImportError as exc:
-        return None, f"failed to import TradingAgentsGraph: {exc}"
+        return None, RunError(
+            f"failed to import TradingAgentsGraph: {exc}", kind="import_error"
+        )
 
     try:
         graph = TradingAgentsGraph(config=config)
     except Exception as exc:  # broad: yfinance/network/etc.
-        return None, f"graph init failed: {type(exc).__name__}: {exc}"
+        return None, RunError(
+            f"graph init failed: {type(exc).__name__}: {redact_secrets(str(exc))}",
+            kind="init_error",
+        )
 
     try:
         # The upstream graph exposes a `propagate(ticker, trade_date)` style
@@ -253,7 +734,15 @@ def _run_graph(
             inputs = {"company_of_interest": ticker, "trade_date": trade_date}
             final_state = graph.graph.invoke(inputs)
     except Exception as exc:
-        return None, f"graph run failed: {type(exc).__name__}: {exc}"
+        # CliError subclasses carry .cli/.agent; other exceptions don't.
+        failed_cli = getattr(exc, "cli", None)
+        failed_agent = getattr(exc, "agent", None)
+        return None, RunError(
+            f"graph run failed: {type(exc).__name__}: {redact_secrets(str(exc))}",
+            cli=failed_cli,
+            agent_label=failed_agent,
+            kind="provider_error" if failed_cli else "graph_error",
+        )
 
     # Translate state into report sections.
     section_map = [
@@ -298,9 +787,13 @@ def _extract_decision(final_state: dict | None) -> str:
 
 @cli.command()
 @click.option("--canary", is_flag=True, default=False,
-               help="(experimental) Send a 'Reply OK' canary prompt to each CLI to verify auth/end-to-end.")
+               help="Send a tiny end-to-end prompt to each provider in the active "
+                    "config to verify auth/eligibility (one real model call each).")
+@click.option("--config", "config_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+               default=None,
+               help="Config whose agent_cli_mapping decides which providers to canary.")
 @click.pass_context
-def doctor(ctx: click.Context, canary: bool) -> None:
+def doctor(ctx: click.Context, canary: bool, config_path: Path | None) -> None:
     """Health check: are the three CLIs and the local dirs ready?"""
     console = _make_console()
     log_dir = Path("logs")
@@ -317,7 +810,19 @@ def doctor(ctx: click.Context, canary: bool) -> None:
     for row in dir_rows:
         color = "green" if row.healthy else "red"
         table.add_row(f"Dir {row.name}", f"[{color}]{row.status.value}[/{color}]", row.detail)
+    # Optional PDF backends: informational only — never affects the exit code.
+    pdf_rows = pdf_backend_checks()
+    for row in pdf_rows:
+        color = "green" if row.healthy else "yellow"
+        table.add_row(f"PDF {row.name}", f"[{color}]{row.status.value}[/{color}]", row.detail)
     console.print(table)
+
+    if not any(r.healthy for r in pdf_rows):
+        console.print(
+            "[yellow]NOTE:[/yellow] PDF export is unavailable (optional). "
+            "Install the extra with [bold]pip install 'trading-cli[pdf]'[/bold] "
+            "or install Chrome/Edge to use --formats pdf."
+        )
 
     if is_codex_on_native_windows(cli_rows):
         console.print(
@@ -326,10 +831,35 @@ def doctor(ctx: click.Context, canary: bool) -> None:
             "issues with the codex provider, consider running under WSL."
         )
 
-    if canary:
-        console.print("\n[dim]--canary opt-in not yet implemented in v0.1.[/dim]")
+    exit_code = doctor_exit_code(cli_rows, dir_rows)
 
-    ctx.exit(doctor_exit_code(cli_rows, dir_rows))
+    if canary:
+        try:
+            cfg = _load_config(config_path)
+        except Exception as exc:
+            console.print(f"[red]Config error:[/red] {exc}")
+            ctx.exit(2)
+            return
+        providers = _configured_providers(cfg, dict(cfg.get("agent_cli_mapping", {})))
+        console.print(
+            f"\nCanary: one tiny prompt per configured provider "
+            f"({', '.join(providers)}) — verifies auth/eligibility end-to-end."
+        )
+        canary_rows = run_canary(providers)
+        canary_table = Table(title="provider canary")
+        canary_table.add_column("Provider")
+        canary_table.add_column("Status")
+        canary_table.add_column("Detail")
+        for row in canary_rows:
+            colour = "green" if row.healthy else "red"
+            canary_table.add_row(
+                row.name, f"[{colour}]{row.status.value}[/{colour}]", row.detail
+            )
+        console.print(canary_table)
+        if not all(r.healthy for r in canary_rows):
+            exit_code = max(exit_code, 1)
+
+    ctx.exit(exit_code)
 
 
 @cli.group(name="config")

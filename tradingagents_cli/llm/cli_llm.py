@@ -19,6 +19,8 @@ cannot really invoke tools — but it keeps the chain construction valid.
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any, ClassVar, Iterable, Mapping, Optional, Sequence
@@ -92,6 +94,7 @@ class _CLIWrapperBase(BaseChatModel):
     agent_label: Optional[str] = None
     log_dir: str = "logs"
     stdin_threshold: int = Field(default=DEFAULT_STDIN_THRESHOLD)
+    tools: list[Any] = Field(default_factory=list)
 
     # -- subclass hooks ------------------------------------------------------
 
@@ -140,10 +143,34 @@ class _CLIWrapperBase(BaseChatModel):
                 f"{self.cli_name} CLI wrapper does not enforce stop tokens; "
                 "handle them in the prompt or post-process."
             )
-        prompt = _messages_to_prompt(messages)
+
+        # In v2, inject tool instructions if tools are bound.
+        if self.tools:
+            tool_instr = _format_tools_instruction(self.tools)
+            new_messages = list(messages)
+            # Find the first SystemMessage to append to, or insert a new one at the start.
+            system_idx = -1
+            for i, m in enumerate(new_messages):
+                if isinstance(m, SystemMessage):
+                    system_idx = i
+                    break
+
+            if system_idx >= 0:
+                new_messages[system_idx] = SystemMessage(
+                    content=new_messages[system_idx].content + "\n\n" + tool_instr
+                )
+            else:
+                new_messages.insert(0, SystemMessage(content=tool_instr))
+            prompt = _messages_to_prompt(new_messages)
+        else:
+            prompt = _messages_to_prompt(messages)
+
         args = self._build_args(prompt)
         text = self._make_invoker().run(args, prompt)
-        message = AIMessage(content=text, tool_calls=[])
+
+        # In v2, parse for tool calls.
+        tool_calls = _parse_tool_calls(text)
+        message = AIMessage(content=text, tool_calls=tool_calls)
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     @property
@@ -153,9 +180,10 @@ class _CLIWrapperBase(BaseChatModel):
             "model": self.model,
             "timeout": self.timeout,
             "agent": self.agent_label,
+            "tools": [getattr(t, "name", str(t)) for t in self.tools],
         }
 
-    # -- Tool binding stub --------------------------------------------------
+    # -- Tool binding -------------------------------------------------------
 
     def bind_tools(
         self,
@@ -164,20 +192,12 @@ class _CLIWrapperBase(BaseChatModel):
         tool_choice: Any = None,
         **kwargs: Any,
     ) -> "_CLIWrapperBase":
-        """No-op tool binding so the upstream agents can still build their chain.
+        """Bind tools to the model and return a clone.
 
-        The underlying CLIs are stateless subprocesses and cannot perform real
-        tool calls. The agents will emit free-text reports instead — the
-        ``ToolNode`` branches of the LangGraph are bypassed because ``_generate``
-        always returns ``AIMessage(tool_calls=[])``.
-
-        This stub is what unblocks the graph from constructing successfully.
-        For a future v2 with real tool calling, return a wrapper that injects
-        the tool descriptions into the prompt and parses the model's text
-        response into ``ToolCall`` objects.
+        In v2, this stores the tools so that ``_generate`` can inject their
+        definitions into the prompt and parse the CLI's output for tool calls.
         """
-        # Returning self is a deliberate compromise — see docstring.
-        return self
+        return self.model_copy(update={"tools": list(tools)})
 
     def with_structured_output(self, *args: Any, **kwargs: Any) -> Any:
         """Decline structured output so upstream uses free-text fallback.
@@ -205,6 +225,9 @@ def _messages_to_prompt(messages: Iterable[BaseMessage]) -> str:
     Each turn is delimited so the CLI can distinguish system/user/assistant
     contexts even though it has no native chat memory. We do NOT use the
     OpenAI Chat ML format because some CLIs render those tags literally.
+
+    In v2, this renders tool calls and results so the model can follow its
+    own ReAct history.
     """
     parts: list[str] = []
     for msg in messages:
@@ -215,7 +238,10 @@ def _messages_to_prompt(messages: Iterable[BaseMessage]) -> str:
         elif isinstance(msg, AIMessage):
             content = msg.content or ""
             if msg.tool_calls:
-                content += "\n[prior tool_calls suppressed]"
+                for tc in msg.tool_calls:
+                    call_xml = f'<tool_call name="{tc["name"]}">{json.dumps(tc["args"])}</tool_call>'
+                    if call_xml not in content:
+                        content += f"\n{call_xml}"
             parts.append(f"### Assistant\n{content}".rstrip())
         elif isinstance(msg, ToolMessage):
             parts.append(f"### ToolResult\n{msg.content}".rstrip())
@@ -223,6 +249,59 @@ def _messages_to_prompt(messages: Iterable[BaseMessage]) -> str:
             # Generic fallback: use type name + content
             parts.append(f"### {type(msg).__name__}\n{getattr(msg, 'content', '')}".rstrip())
     return "\n\n".join(parts)
+
+
+def _format_tools_instruction(tools: Sequence[Any]) -> str:
+    """Generate a ReAct-style instruction for using the provided tools."""
+    tool_defs = []
+    for tool in tools:
+        # LangChain tools provide a name, description, and args schema.
+        name = getattr(tool, "name", "unknown")
+        desc = getattr(tool, "description", "no description")
+        # tool.args is a dict of {param_name: param_info}
+        args = getattr(tool, "args", {})
+        tool_defs.append(f"- {name}: {desc}. Arguments: {json.dumps(args)}")
+
+    return (
+        "### TOOL USE INSTRUCTIONS\n"
+        "You have access to the following tools. To call a tool, you MUST use this exact XML format:\n"
+        '<tool_call name="tool_name">{"arg_name": "value"}</tool_call>\n\n'
+        "Available tools:\n" + "\n".join(tool_defs) + "\n\n"
+        "When you use a tool, provide ONLY the <tool_call> tag. "
+        "The system will respond with the tool result in the next turn."
+    )
+
+
+def _parse_tool_calls(text: str) -> list[dict[str, Any]]:
+    """Parse <tool_call> tags from the LLM response."""
+    if not text:
+        return []
+
+    # Pattern: <tool_call name="name">JSON_ARGS</tool_call>
+    pattern = r'<tool_call\s+name=["\'](.*?)["\']>(.*?)</tool_call>'
+    matches = re.findall(pattern, text, re.DOTALL)
+
+    tool_calls = []
+    for i, (name, args_str) in enumerate(matches):
+        try:
+            # Clean up potential markdown formatting inside the tags
+            clean_args = args_str.strip()
+            if clean_args.startswith("```"):
+                # strip code block markers if present
+                lines = clean_args.splitlines()
+                if len(lines) >= 2:
+                    clean_args = "\n".join(lines[1:-1])
+
+            args = json.loads(clean_args)
+        except json.JSONDecodeError:
+            args = {}
+
+        tool_calls.append({
+            "name": name,
+            "args": args,
+            "id": f"call_{i}_{name}",  # LangChain expects an ID
+        })
+    return tool_calls
 
 
 # ---------------------------------------------------------------------------

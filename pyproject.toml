@@ -19,6 +19,7 @@ dependencies = [
     "psutil>=5.9",
     "filelock>=3.12",
     "platformdirs>=4.0",
+    "markdown-it-py>=3.0",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,11 @@ dev = [
     "pytest-cov>=4.1",
     "pytest-mock>=3.12",
     "ruff>=0.5",
+]
+# PDF export is optional: weasyprint needs GTK native libs on Windows.
+# Without it, the chromium backend uses an existing Chrome/Edge install.
+pdf = [
+    "weasyprint>=61",
 ]
 
 [project.scripts]
@@ -47,6 +53,7 @@ addopts = [
     "--strict-markers",
     "--cov=trading_cli",
     "--cov=tradingagents_cli/llm",
+    "--cov=tradingagents_cli/prompts",
     "--cov-report=term-missing",
 ]
 markers = [

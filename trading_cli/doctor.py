@@ -99,6 +99,72 @@ def run_doctor(
     return cli_rows, dir_rows
 
 
+CANARY_PROMPT = "Reply with the single word OK."
+CANARY_TIMEOUT_S = 60.0
+
+
+def canary_check(cli_name: str, timeout_s: float = CANARY_TIMEOUT_S) -> CheckRow:
+    """End-to-end provider probe: one tiny prompt through the real CLI.
+
+    Unlike :func:`health_check` (``--help`` liveness only), this verifies
+    auth/eligibility by actually invoking the model once. ``max_retries=1``:
+    a canary must never burn retry backoff time.
+    """
+    from tradingagents_cli.llm.cli_llm import _CLI_CLASSES
+    from tradingagents_cli.llm.invoker import CliError, CliInvoker
+
+    cls = _CLI_CLASSES.get(cli_name)
+    if cls is None:
+        return CheckRow(cli_name, HealthResult.ERROR, f"unknown CLI {cli_name!r}")
+    wrapper = cls(timeout=int(timeout_s))
+    try:
+        args = wrapper._build_args(CANARY_PROMPT)
+    except RuntimeError as exc:  # executable not on PATH
+        return CheckRow(cli_name, HealthResult.NOT_FOUND, str(exc))
+    invoker = CliInvoker(
+        cli=cli_name,
+        timeout_s=int(timeout_s),
+        max_retries=1,
+        agent_label="canary",
+    )
+    try:
+        output = invoker.run(args, CANARY_PROMPT)
+    except CliError as exc:
+        return CheckRow(cli_name, HealthResult.ERROR, str(exc))
+    return CheckRow(cli_name, HealthResult.OK, f"responded ({len(output)} chars)")
+
+
+def run_canary(
+    cli_names: Iterable[str], timeout_s: float = CANARY_TIMEOUT_S
+) -> list[CheckRow]:
+    """Canary each distinct provider once (sorted for stable output)."""
+    return [canary_check(name, timeout_s=timeout_s) for name in sorted(set(cli_names))]
+
+
+def pdf_backend_checks() -> list[CheckRow]:
+    """Report availability of the *optional* PDF backends.
+
+    These rows are informational: a missing PDF backend never fails doctor
+    (PDF export is an optional feature; md/html/json work without it).
+    """
+    from trading_cli.exporters.pdf import find_chromium, weasyprint_available
+
+    rows = []
+    version = weasyprint_available()
+    rows.append(CheckRow(
+        "weasyprint",
+        HealthResult.OK if version else HealthResult.NOT_FOUND,
+        version or "optional — pip install 'trading-cli[pdf]'",
+    ))
+    exe = find_chromium()
+    rows.append(CheckRow(
+        "chromium",
+        HealthResult.OK if exe else HealthResult.NOT_FOUND,
+        exe or "optional — install Chrome/Edge for --formats pdf",
+    ))
+    return rows
+
+
 def doctor_exit_code(cli_rows: list[CheckRow], dir_rows: list[CheckRow]) -> int:
     """0 if everything OK, 1 otherwise."""
     if all(r.healthy for r in cli_rows) and all(r.healthy for r in dir_rows):

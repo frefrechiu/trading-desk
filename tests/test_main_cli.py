@@ -109,6 +109,14 @@ class TestAnalyzeWithFakeGraph:
             )
 
         monkeypatch.setattr("trading_cli.main._run_graph", fake_run_graph)
+        # Preflight is on by default; stub it so no real provider CLI runs.
+        from trading_cli.doctor import CheckRow, HealthResult
+        monkeypatch.setattr(
+            "trading_cli.main.run_canary",
+            lambda names, timeout_s=60.0: [
+                CheckRow(n, HealthResult.OK, "stub") for n in sorted(set(names))
+            ],
+        )
         out = tmp_path / "report.md"
         result = runner.invoke(
             cli,

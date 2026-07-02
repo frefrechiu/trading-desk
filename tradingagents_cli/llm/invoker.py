@@ -26,11 +26,30 @@ from tradingagents_cli.llm.logger import JsonlLogger
 
 
 class CliError(RuntimeError):
-    """Base for all CLI-wrapper errors."""
+    """Base for all CLI-wrapper errors.
+
+    ``cli`` / ``agent`` carry structured context for failure reporting
+    (populated by :class:`CliInvoker` where known).
+    """
+
+    cli: str | None = None
+    agent: str | None = None
 
 
 class CliAuthError(CliError):
     """Authentication failure — must NOT be retried."""
+
+
+class CliIneligibleError(CliError):
+    """Account/plan ineligibility or CLI misconfiguration — must NOT be retried.
+
+    Example: gemini's "please migrate to the Antigravity suite" eligibility
+    error. Retrying cannot succeed; the user has to act.
+    """
+
+
+class CliNotFoundError(CliError):
+    """CLI executable missing or unlaunchable — must NOT be retried."""
 
 
 class CliRateLimitError(CliError):
@@ -51,6 +70,10 @@ class CliExitError(CliError):
 
 class CliUnavailableError(CliError):
     """Circuit is open for this CLI; fail fast."""
+
+
+#: Errors where a retry cannot change the outcome: fail after one attempt.
+NON_RETRYABLE_ERRORS = (CliAuthError, CliIneligibleError, CliNotFoundError)
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +211,23 @@ _AUTH_KEYWORDS = (
 # Generic "auth" word check is risky (false positives on "authoritative"),
 # so use bounded markers. Add them above as needed.
 _RATE_KEYWORDS = ("rate limit", "429", "quota exceeded", "too many requests")
+# Account-eligibility / plan-migration / CLI-misconfiguration markers.
+# These are permanent for the current account+config: retrying cannot help.
+# "migrate to" covers gemini's "please migrate to the Antigravity suite of
+# products" eligibility shutdown (the observed MU-run failure).
+_INELIGIBLE_KEYWORDS = (
+    "ineligible",
+    "not eligible",
+    "eligibility",
+    "migrate to",
+    "antigravity",
+    "no longer supported",
+    "no longer available",
+    "unknown option",
+    "unrecognized option",
+    "unknown argument",
+    "unknown command",
+)
 
 
 def _classify_stderr(stderr: str) -> type[CliError]:
@@ -197,13 +237,30 @@ def _classify_stderr(stderr: str) -> type[CliError]:
         return CliAuthError
     if any(k in low for k in _RATE_KEYWORDS):
         return CliRateLimitError
+    if any(k in low for k in _INELIGIBLE_KEYWORDS):
+        return CliIneligibleError
     return CliExitError
+
+
+# Redact anything that looks like a credential before an error message can
+# reach reports, manifests, or logs. Keeps the message concise AND safe.
+_SECRET_RE = re.compile(
+    r"(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|"
+    r"bearer|password|secret|client[_-]?secret)\b[=:\s\"']*)[A-Za-z0-9_\-./+]{6,}"
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask credential-looking values in provider error text."""
+    if not text:
+        return ""
+    return _SECRET_RE.sub(r"\1[REDACTED]", text)
 
 
 def _short(text: str, n: int = 500) -> str:
     if not text:
         return ""
-    text = text.strip()
+    text = redact_secrets(text.strip())
     return text if len(text) <= n else "…" + text[-n:]
 
 
@@ -244,8 +301,9 @@ class CliInvoker:
                 if self.breaker is not None:
                     self.breaker.record_success(self.cli)
                 return output
-            except CliAuthError:
-                # Auth errors: do NOT retry. Trip breaker immediately.
+            except NON_RETRYABLE_ERRORS:
+                # Auth / eligibility / config / missing-executable: retrying
+                # cannot change the outcome. Trip breaker immediately.
                 if self.breaker is not None:
                     self.breaker.record_failure(self.cli)
                 raise
@@ -270,13 +328,20 @@ class CliInvoker:
         use_stdin = len(prompt) >= self.stdin_threshold
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
-        proc = subprocess.Popen(
-            args,
-            stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
-            **RUN_KWARGS_BASE,  # type: ignore[arg-type]
-            creationflags=_windows_creationflags(),
-            env=env,
-        )
+        try:
+            proc = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
+                **RUN_KWARGS_BASE,  # type: ignore[arg-type]
+                creationflags=_windows_creationflags(),
+                env=env,
+            )
+        except OSError as exc:
+            # Missing/unlaunchable executable — non-retryable.
+            self._log("not_found", prompt, "", 0, str(exc))
+            raise self._error(
+                CliNotFoundError, f"{self.cli} could not be launched: {exc}"
+            ) from exc
 
         start = time.monotonic()
         stdout: str = ""
@@ -290,7 +355,9 @@ class CliInvoker:
             self._kill(proc)
             latency_ms = int((time.monotonic() - start) * 1000)
             self._log("timeout", prompt, "", latency_ms, "")
-            raise CliTimeoutError(f"{self.cli} timed out after {self.timeout_s}s")
+            raise self._error(
+                CliTimeoutError, f"{self.cli} timed out after {self.timeout_s}s"
+            ) from None
 
         latency_ms = int((time.monotonic() - start) * 1000)
         sanitized = sanitize_output(stdout or "")
@@ -300,17 +367,29 @@ class CliInvoker:
             status = {
                 CliAuthError: "auth_error",
                 CliRateLimitError: "rate_limited",
+                CliIneligibleError: "ineligible",
                 CliExitError: "exit_error",
             }[err_cls]
             self._log(status, prompt, sanitized, latency_ms, stderr)
-            raise err_cls(f"{self.cli} exit {proc.returncode}: {_short(stderr)}")
+            raise self._error(
+                err_cls, f"{self.cli} exit {proc.returncode}: {_short(stderr)}"
+            )
 
         if not sanitized:
             self._log("empty", prompt, sanitized, latency_ms, stderr)
-            raise CliEmptyOutputError(f"{self.cli} returned empty output")
+            raise self._error(
+                CliEmptyOutputError, f"{self.cli} returned empty output"
+            )
 
         self._log("ok", prompt, sanitized, latency_ms, stderr)
         return sanitized
+
+    def _error(self, err_cls: type[CliError], message: str) -> CliError:
+        """Build a CliError carrying provider/agent context for reporting."""
+        err = err_cls(message)
+        err.cli = self.cli
+        err.agent = self.agent_label
+        return err
 
     def _kill(self, proc: subprocess.Popen) -> None:
         try:

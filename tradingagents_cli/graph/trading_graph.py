@@ -93,12 +93,15 @@ class TradingAgentsGraph:
             from tradingagents_cli.llm.cli_llm import build_llm_registry
 
             self.llm_registry = build_llm_registry(self.config)
+            # Label the fallback quick/deep LLMs so calls made OUTSIDE the
+            # agent nodes (e.g. pre-graph memory reflection) are attributable
+            # in the JSONL log and in failure reports, instead of agent=None.
             self.deep_thinking_llm = self.llm_registry[
                 self.config.get("deep_think_cli", "claude")
-            ]
+            ].model_copy(update={"agent_label": "deep_think"})
             self.quick_thinking_llm = self.llm_registry[
                 self.config.get("quick_think_cli", "gemini")
-            ]
+            ].model_copy(update={"agent_label": "quick_think"})
             self.agent_cli_mapping = self.config.get("agent_cli_mapping", {}) or {}
         else:
             deep_client = create_llm_client(

@@ -5,3 +5,11 @@ __pycache__/
 .claude-octopus/
 *.tmp
 *.swp
+
+# Run artifacts and tooling scratch
+/outputs/
+/logs/
+/reports/
+.coverage
+.understand-anything/
+.superpowers/
