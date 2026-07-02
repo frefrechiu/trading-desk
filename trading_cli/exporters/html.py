@@ -189,10 +189,17 @@ def _banner_html(result: RunResult) -> str:
             "</div>"
         )
     failed = [r.name for r in result.tearsheet if r.status in ("failed", "error")]
-    if failed:
+    empty = [r.name for r in result.tearsheet if r.status == "empty"]
+    has_content = any(r.status in ("ok", "completed") for r in result.tearsheet)
+    if failed or (empty and has_content):
+        parts = []
+        if failed:
+            parts.append(f"failed agents — {', '.join(failed)}")
+        if empty and has_content:
+            parts.append(f"no output — {', '.join(empty)}")
         return (
             '<div class="banner banner-warn"><strong>Partial run:</strong> '
-            f"failed agents — {_esc(', '.join(failed))}. Their rows show no stance."
+            f"{_esc('; '.join(parts))}. Their rows show no stance."
             "</div>"
         )
     subs = [

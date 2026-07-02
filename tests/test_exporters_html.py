@@ -157,3 +157,17 @@ class TestTearsheetBanners:
     def test_healthy_run_has_no_banner(self) -> None:
         html = render_html("# R", "t", result=_tearsheet_result())
         assert 'class="banner' not in html
+
+    def test_mixed_empty_and_ok_rows_names_empty_agent(self) -> None:
+        rows = [AgentResult(name="Social media analyst", status="empty"),
+                AgentResult(name="Market analyst", status="ok",
+                            stance="Bullish", tldr="x.")]
+        html = render_html("# R", "t", result=_tearsheet_result(rows=rows))
+        assert "banner-warn" in html
+        assert "Social media analyst" in html
+
+    def test_all_empty_rows_have_no_banner(self) -> None:
+        rows = [AgentResult(name="Social media analyst", status="empty"),
+                AgentResult(name="Market analyst", status="empty")]
+        html = render_html("# R", "t", result=_tearsheet_result(rows=rows))
+        assert 'class="banner' not in html
