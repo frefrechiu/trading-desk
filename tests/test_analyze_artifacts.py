@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from trading_cli.exporters.models import RunManifest, RunResult
+from trading_cli.exporters.models import ExportState, RunManifest, RunResult
 from trading_cli.exporters.pdf import PdfOutcome
 from trading_cli.main import cli
 
@@ -204,6 +204,55 @@ class TestPdfBehaviour:
         assert parsed.status.value == "partial"
         manifest = _read_manifest(workdir)
         assert manifest.export_status["pdf"].value == "failed"
+
+
+class TestPdfBackendAbsence:
+    """Backend ABSENT (no weasyprint, no Chrome/Edge/Chromium) must not fail
+    a default-formats run: skipped, no warnings entry, exit 0 (spec final
+    review). A present-but-failing backend must still fail the run."""
+
+    def test_no_backend_skips_pdf_and_stays_complete(self, workdir: Path) -> None:
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", _fake_run_graph), \
+             patch("trading_cli.main.run_canary", side_effect=_healthy_canary), \
+             patch("trading_cli.exporters.weasyprint_available", return_value=None), \
+             patch("trading_cli.exporters.find_chromium", return_value=None):
+            result = runner.invoke(
+                cli, ["analyze", "NVDA", "--date", "2026-07-02"]
+            )
+        assert result.exit_code == 0, result.output
+
+        manifest = _read_manifest(workdir)
+        assert manifest.status.value == "complete"
+        assert manifest.export_status["pdf"] == ExportState.SKIPPED
+        assert not any("pdf" in w for w in manifest.warnings)
+
+        run_dirs = list((workdir / "outputs").glob("NVDA_2026-07-02_*"))
+        assert len(run_dirs) == 1
+        assert not (run_dirs[0] / "report.pdf").exists()
+        assert (run_dirs[0] / "report.html").exists()
+        assert (run_dirs[0] / "result.json").exists()
+        md_files = list((workdir / "reports").glob("NVDA_2026-07-02_*.md"))
+        assert len(md_files) == 1
+
+        assert "pdf skipped" in result.output
+
+    def test_backend_present_but_failing_still_fails_run(self, workdir: Path) -> None:
+        runner = CliRunner()
+        with patch("trading_cli.main._run_graph", _fake_run_graph), \
+             patch("trading_cli.main.run_canary", side_effect=_healthy_canary), \
+             patch(
+                 "trading_cli.exporters.export_pdf",
+                 return_value=PdfOutcome(False, "chromium", "boom"),
+             ):
+            result = runner.invoke(
+                cli, ["analyze", "NVDA", "--date", "2026-07-02"]
+            )
+        assert result.exit_code == 1
+
+        manifest = _read_manifest(workdir)
+        assert manifest.export_status["pdf"] == ExportState.FAILED
+        assert any("pdf export failed" in w for w in manifest.warnings)
 
 
 class TestValidationDegradation:

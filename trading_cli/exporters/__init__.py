@@ -31,7 +31,7 @@ from trading_cli.exporters.models import (
     RunStatus,
     relativize,
 )
-from trading_cli.exporters.pdf import export_pdf
+from trading_cli.exporters.pdf import export_pdf, find_chromium, weasyprint_available
 
 __all__ = [
     "DEFAULT_FORMATS",
@@ -123,6 +123,11 @@ def export_run(
         if html_path is None:
             warnings.append("pdf export skipped: html generation failed")
             export_status["pdf"] = ExportState.FAILED
+        elif weasyprint_available() is None and find_chromium() is None:
+            # No backend on this machine: a *default-formats* run must not
+            # fail over an optional artifact. Recorded as skipped (not
+            # failed) and kept out of `warnings`, which drive exit codes.
+            export_status["pdf"] = ExportState.SKIPPED
         else:
             outcome = export_pdf(html_path, run_dir / "report.pdf", backend=pdf_backend)
             if outcome.ok:

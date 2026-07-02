@@ -85,6 +85,7 @@ from trading_cli.exporters.fsio import atomic_write_text
 from trading_cli.exporters.models import (
     AgentResult,
     Decision,
+    ExportState,
     ReportArtifacts,
     RunManifest,
     RunResult,
@@ -734,6 +735,13 @@ def _print_artifacts(console: Console, artifacts: ReportArtifacts,
             console.print(f"  {label:<12} [bold]{path}[/bold]")
     for warning in manifest.warnings:
         console.print(f"[yellow]warning:[/yellow] {warning}")
+    if (manifest.export_status.get("pdf") == ExportState.SKIPPED
+            and "pdf" in (manifest.config.get("formats") or [])):
+        console.print(
+            "[yellow]note:[/yellow] pdf skipped — no usable PDF backend "
+            "(install Chrome/Edge or `pip install trading-cli[pdf]`; "
+            "see trading-cli doctor)"
+        )
 
 
 def _apply_final_state(rep_ctx: ReportContext, final_state: dict | None,

@@ -34,6 +34,11 @@ def _fake_pdf_backend(monkeypatch: pytest.MonkeyPatch) -> None:
         return PdfOutcome(True, "fake")
 
     monkeypatch.setattr("trading_cli.exporters.export_pdf", fake_export_pdf)
+    # The backend-absence probe runs before export_pdf; patch it "present" so
+    # default-format tests hit the fake exporter above identically on every
+    # machine, including ones with no real Chrome/Edge/weasyprint installed.
+    monkeypatch.setattr("trading_cli.exporters.find_chromium", lambda: "fake-chrome")
+    monkeypatch.setattr("trading_cli.exporters.weasyprint_available", lambda: None)
 
 
 @pytest.fixture

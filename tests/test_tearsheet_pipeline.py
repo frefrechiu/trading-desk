@@ -1,6 +1,5 @@
 """End-to-end: graph state → stripped sections + tearsheet rows (spec §5.2)."""
 
-import json
 from pathlib import Path
 from unittest.mock import patch
 
