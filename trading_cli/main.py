@@ -168,6 +168,11 @@ def _load_config(config_path: Path | None) -> dict[str, Any]:
     return cfg
 
 
+def _is_interactive() -> bool:
+    """Both streams are TTYs — safe to prompt (never true under CliRunner/CI)."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 @click.group()
 @click.version_option(__version__, "-V", "--version")
 def cli() -> None:
@@ -966,7 +971,7 @@ def setup(ctx: click.Context, mode: str | None, provider: str | None,
           base_url: str | None, verify: bool, assume_yes: bool) -> None:
     """Guided setup: choose your AI provider (CLI login or API key)."""
     console = _make_console()
-    if assume_yes or not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if assume_yes or not _is_interactive():
         if not mode or not provider:
             raise click.UsageError(
                 "Non-interactive setup needs --mode and --provider "
