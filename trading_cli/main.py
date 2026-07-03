@@ -150,8 +150,14 @@ def _validate_date(ctx: click.Context, param: click.Parameter, value: str) -> st
     return value
 
 
-def _load_config(config_path: Path | None) -> dict[str, Any]:
+def _load_config(config_path: Path | None, use_user_config: bool = True) -> dict[str, Any]:
     cfg = dict(DEFAULT_CONFIG)
+    if use_user_config:
+        from trading_cli.setup.store import load_user_config
+
+        user_cfg = load_user_config()
+        if user_cfg:
+            cfg.update(user_cfg)
     if config_path is not None:
         with open(config_path, encoding="utf-8") as f:
             user = json.load(f)
@@ -177,6 +183,11 @@ def _is_interactive() -> bool:
 @click.version_option(__version__, "-V", "--version")
 def cli() -> None:
     """Multi-Agent Trading Research CLI — research only, not financial advice."""
+    # Fill os.environ gaps from the wizard-written credentials file. Real
+    # environment variables always win (load_env_file is setdefault-only).
+    from trading_cli.setup.store import load_env_file
+
+    load_env_file()
 
 
 @cli.command()
@@ -221,13 +232,16 @@ def cli() -> None:
                show_default=True,
                help="Fail fast when a configured provider fails the preflight "
                     "canary, instead of auto-remapping its agents to a healthy CLI.")
+@click.option("--no-user-config", "no_user_config", is_flag=True, default=False,
+               help="Ignore the saved user config ($TRADINGAGENTS_HOME/config.json); "
+                    "use built-in defaults plus --config only.")
 @click.pass_context
 def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
             debate_rounds: int | None, output_path: Path | None,
             config_path: Path | None, formats_spec: str | None,
             reports_dir: Path | None, outputs_dir_opt: Path | None,
             pdf_backend: str, fallback_cli: str | None, preflight: bool,
-            strict_providers: bool) -> None:
+            strict_providers: bool, no_user_config: bool) -> None:
     """Run multi-agent research on TICKER for the given DATE."""
     console = _make_console()
     console.print(DISCLAIMER_TEXT)
@@ -247,8 +261,19 @@ def analyze(ctx: click.Context, ticker: str, trade_date: str, depth: str,
         # --formats omitted "md" — otherwise PATH would silently stay empty.
         formats.add("md")
 
+    # First-run offer (spec §6.7): interactive terminal, nothing saved yet.
+    from trading_cli.setup.store import user_config_path
+
+    if (config_path is None and not no_user_config
+            and not user_config_path().exists() and _is_interactive()):
+        if click.confirm("No saved setup found — run setup now?", default=True):
+            from trading_cli.setup.wizard import run_wizard
+
+            if run_wizard(console) != 0:
+                ctx.exit(1)
+
     try:
-        config = _load_config(config_path)
+        config = _load_config(config_path, use_user_config=not no_user_config)
     except Exception as exc:
         console.print(f"[red]Config error:[/red] {exc}")
         ctx.exit(2)
