@@ -334,7 +334,7 @@ Confirm these once at the start, then proceed:
    should the implementation gracefully degrade when one is missing?
 2. Preferred package manager — `uv` (recommended), `poetry`, or plain `pip`?
 3. Project location — confirm where to scaffold (e.g.
-   `C:\Users\fredd\Desktop\project\trading-cli`).
+   `C:\path\to\trading-cli`).
 4. Default ticker universe for testing — TSM, NVDA, 2330.TW, something else?
 
 Do not ask anything else preemptively. Make reasonable defaults and document
