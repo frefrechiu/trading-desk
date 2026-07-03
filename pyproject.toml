@@ -34,6 +34,12 @@ dev = [
 pdf = [
     "weasyprint>=61",
 ]
+# API-mode SDKs (the setup wizard detects absence and prints this extra).
+api = [
+    "langchain-openai>=0.2",
+    "langchain-anthropic>=0.2",
+    "langchain-google-genai>=2.0",
+]
 
 [project.scripts]
 trading-cli = "trading_cli.main:cli"

@@ -36,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # Wizard-stored credentials reach API-mode child runs via inherited env.
+    from trading_cli.setup.store import load_env_file
+
+    load_env_file()
+
     _force_utf8_stdout()
     app = TradingDeskApp(project=args.project, depth=args.depth, config_path=args.config)
     app.run()

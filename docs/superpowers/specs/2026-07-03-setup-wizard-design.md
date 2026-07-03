@@ -226,3 +226,4 @@ reappears next interactive run until a config exists or the user runs
 | Tech | click + rich terminal wizard + non-interactive flags | Textual TUI; flags-only |
 | API SDKs | new optional `api` extra + lazy detection with install hint | hard dependency on 3 SDKs; no live validation |
 | Key flags | `--api-key-env VAR` only — key values never appear in argv | `--api-key VALUE` (leaks via shell history/process list) |
+| Plan refinements | wizard canary timeout 30s; openrouter/azure free-text models; --no-verify flag; re-run merges over existing config; buffered env writes at save time | 60s canary; catalog-only; always-verify; refuse when config exists; write-on-entry |

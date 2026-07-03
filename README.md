@@ -22,6 +22,23 @@ a `--depth quick --config examples/all-claude.json` run on TSM/2026-05-06 produc
 a 728-line / 100 KB report in 16.8 min (12 agents, all OK), ending in a structured
 "Overweight" rating from the Portfolio Manager with a 55/25/20% tranche execution plan.
 
+## Quickstart
+
+```powershell
+pip install -e .
+trading-cli setup      # pick your AI provider: CLI login or API key
+trading-cli analyze NVDA --date 2026-07-03
+```
+
+`trading-cli setup` shows which provider CLIs are installed and logged in
+(enter `L <n>` to launch a login right there), or stores an API key in
+`~/.tradingagents/credentials.env` and picks sensible models. Running
+`analyze` in an interactive terminal with no saved setup offers the wizard
+automatically. API mode needs the SDK extra: `pip install -e .[api]`.
+Power users: `--no-user-config` ignores the saved setup; `TRADINGAGENTS_HOME`
+relocates it; `trading-cli setup --mode api --provider anthropic --yes`
+scripts it.
+
 ## Install
 
 ### With pip (Python 3.10+)
